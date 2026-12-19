@@ -1,0 +1,6 @@
+{
+  "name": "CIV-48",
+  "description": "Procedurele Age of Empires-achtige RTS gedreven door het CIV-48 genetisch systeem.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
