@@ -4,14 +4,43 @@
   --font-display: "Cinzel", Georgia, serif;
   --font-sans: "Manrope", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-basalt-950: #07090c;
+  --color-basalt-900: #0b0d11;
+  --color-basalt-850: #0f1218;
+  --color-basalt-800: #141820;
+  --color-basalt-750: #1a1f29;
+
+  --color-bronze-bright: #d9ae5f;
+  --color-bronze-main: #b8893e;
+  --color-bronze-aged: #7d5e2c;
+  --color-bronze-dark: #5c4724;
+  --color-bronze-shadow: #2f2414;
+
+  --color-parchment-100: #f0eadc;
+  --color-parchment-200: #d5cbb8;
+  --color-parchment-400: #9a907d;
+  --color-parchment-600: #665f52;
+}
+
+:root {
+  --rts-chamfer: 10px;
+  --rts-chamfer-sm: 6px;
+  --rts-chamfer-lg: 13px;
+  --rts-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120' viewBox='0 0 120 120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)' opacity='0.055'/%3E%3C/svg%3E");
+  --rts-etch-grid: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='36' height='36' viewBox='0 0 36 36'%3E%3Cpath d='M36 0H0v36' fill='none' stroke='%23B8893E' stroke-opacity='0.045' stroke-width='0.75'/%3E%3C/svg%3E");
 }
 
 @layer base {
-  html {
+  html,
+  body,
+  #root {
+    height: 100%;
     font-family: var(--font-sans);
-    background-color: #090c12;
-    color: #e8ecf2;
+    background-color: #0b0d11;
+    color: #f0eadc;
     letter-spacing: 0.01em;
+    -webkit-font-smoothing: antialiased;
   }
 
   h1,
@@ -22,6 +51,441 @@
   }
 }
 
+/* ============================================================================
+   RELIC BRONZE & OBSIDIAN — TACTICAL RTS PANEL ARCHITECTURE
+   True 8-sided chamfered bronze borders via isolated dual-layer clip-path
+   ============================================================================ */
+
+.rts-warroom-bg {
+  background-color: #0b0d11;
+  background-image:
+    radial-gradient(ellipse 70% 55% at 50% 0%, rgba(184, 137, 62, 0.085), transparent 68%),
+    radial-gradient(ellipse 45% 40% at 50% 100%, rgba(92, 71, 36, 0.07), transparent 72%),
+    var(--rts-grain),
+    var(--rts-etch-grid);
+}
+
+.rts-topbar {
+  position: relative;
+  background:
+    linear-gradient(180deg, rgba(22, 26, 34, 0.96) 0%, rgba(11, 13, 17, 0.97) 100%),
+    var(--rts-grain);
+  border-bottom: 1px solid rgba(184, 137, 62, 0.44);
+  box-shadow:
+    inset 0 -1px 0 rgba(92, 71, 36, 0.45),
+    0 8px 24px rgba(0, 0, 0, 0.48);
+}
+
+.rts-topbar::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -2px;
+  height: 1px;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(184, 137, 62, 0.55) 20%,
+    rgba(217, 174, 95, 0.7) 50%,
+    rgba(184, 137, 62, 0.55) 80%,
+    transparent 100%
+  );
+}
+
+.rts-panel,
+.rts-panel-elevated,
+.rts-subpanel,
+.rts-subpanel-active,
+.rts-btn,
+.rts-btn-primary,
+.rts-btn-danger {
+  position: relative;
+  isolation: isolate;
+}
+
+.rts-panel {
+  --c: var(--rts-chamfer);
+  clip-path: polygon(
+    var(--c) 0,
+    calc(100% - var(--c)) 0,
+    100% var(--c),
+    100% calc(100% - var(--c)),
+    calc(100% - var(--c)) 100%,
+    var(--c) 100%,
+    0 calc(100% - var(--c)),
+    0 var(--c)
+  );
+}
+
+.rts-panel::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  pointer-events: none;
+  background: linear-gradient(
+    145deg,
+    rgba(184, 137, 62, 0.62) 0%,
+    rgba(92, 71, 36, 0.52) 45%,
+    rgba(56, 44, 24, 0.72) 100%
+  );
+}
+
+.rts-panel::after {
+  content: "";
+  position: absolute;
+  inset: 1px;
+  z-index: -1;
+  pointer-events: none;
+  clip-path: polygon(
+    calc(var(--c) - 0.4px) 0,
+    calc(100% - var(--c) + 0.4px) 0,
+    100% calc(var(--c) - 0.4px),
+    100% calc(100% - var(--c) + 0.4px),
+    calc(100% - var(--c) + 0.4px) 100%,
+    calc(var(--c) - 0.4px) 100%,
+    0 calc(100% - var(--c) + 0.4px),
+    0 calc(var(--c) - 0.4px)
+  );
+  background:
+    linear-gradient(180deg, rgba(25, 29, 38, 0.94) 0%, rgba(11, 13, 17, 0.98) 100%),
+    var(--rts-grain);
+}
+
+.rts-panel-elevated {
+  --c: var(--rts-chamfer-lg);
+  clip-path: polygon(
+    var(--c) 0,
+    calc(100% - var(--c)) 0,
+    100% var(--c),
+    100% calc(100% - var(--c)),
+    calc(100% - var(--c)) 100%,
+    var(--c) 100%,
+    0 calc(100% - var(--c)),
+    0 var(--c)
+  );
+}
+
+.rts-panel-elevated::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  pointer-events: none;
+  background: linear-gradient(
+    142deg,
+    rgba(217, 174, 95, 0.85) 0%,
+    rgba(184, 137, 62, 0.52) 36%,
+    rgba(92, 71, 36, 0.58) 72%,
+    rgba(184, 137, 62, 0.42) 100%
+  );
+}
+
+.rts-panel-elevated::after {
+  content: "";
+  position: absolute;
+  inset: 1px;
+  z-index: -1;
+  pointer-events: none;
+  clip-path: polygon(
+    calc(var(--c) - 0.4px) 0,
+    calc(100% - var(--c) + 0.4px) 0,
+    100% calc(var(--c) - 0.4px),
+    100% calc(100% - var(--c) + 0.4px),
+    calc(100% - var(--c) + 0.4px) 100%,
+    calc(var(--c) - 0.4px) 100%,
+    0 calc(100% - var(--c) + 0.4px),
+    0 calc(var(--c) - 0.4px)
+  );
+  background:
+    radial-gradient(ellipse 80% 40% at 50% 0%, rgba(184, 137, 62, 0.08), transparent 65%),
+    linear-gradient(180deg, rgba(20, 24, 32, 0.96) 0%, rgba(10, 12, 16, 0.98) 100%),
+    var(--rts-grain);
+}
+
+.rts-subpanel {
+  --c: var(--rts-chamfer-sm);
+  clip-path: polygon(
+    var(--c) 0,
+    calc(100% - var(--c)) 0,
+    100% var(--c),
+    100% calc(100% - var(--c)),
+    calc(100% - var(--c)) 100%,
+    var(--c) 100%,
+    0 calc(100% - var(--c)),
+    0 var(--c)
+  );
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), opacity 140ms ease;
+}
+
+.rts-subpanel::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  pointer-events: none;
+  background: linear-gradient(150deg, rgba(130, 100, 50, 0.5) 0%, rgba(62, 48, 26, 0.55) 100%);
+  transition: opacity 140ms ease;
+}
+
+.rts-subpanel::after {
+  content: "";
+  position: absolute;
+  inset: 1px;
+  z-index: -1;
+  pointer-events: none;
+  clip-path: polygon(
+    calc(var(--c) - 0.4px) 0,
+    calc(100% - var(--c) + 0.4px) 0,
+    100% calc(var(--c) - 0.4px),
+    100% calc(100% - var(--c) + 0.4px),
+    calc(100% - var(--c) + 0.4px) 100%,
+    calc(var(--c) - 0.4px) 100%,
+    0 calc(100% - var(--c) + 0.4px),
+    0 calc(var(--c) - 0.4px)
+  );
+  background: linear-gradient(180deg, #10141c 0%, #090b0f 100%);
+}
+
+.rts-subpanel-interactive:hover::before {
+  background: linear-gradient(150deg, rgba(217, 174, 95, 0.78) 0%, rgba(125, 94, 44, 0.7) 100%);
+}
+
+.rts-subpanel-interactive:hover::after {
+  background: linear-gradient(180deg, #171c26 0%, #0e1118 100%);
+}
+
+.rts-subpanel-active {
+  --c: var(--rts-chamfer-sm);
+  clip-path: polygon(
+    var(--c) 0,
+    calc(100% - var(--c)) 0,
+    100% var(--c),
+    100% calc(100% - var(--c)),
+    calc(100% - var(--c)) 100%,
+    var(--c) 100%,
+    0 calc(100% - var(--c)),
+    0 var(--c)
+  );
+}
+
+.rts-subpanel-active::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  pointer-events: none;
+  background: linear-gradient(145deg, #e5be73 0%, #b8893e 55%, #6d5123 100%);
+}
+
+.rts-subpanel-active::after {
+  content: "";
+  position: absolute;
+  inset: 1px;
+  z-index: -1;
+  pointer-events: none;
+  clip-path: polygon(
+    calc(var(--c) - 0.4px) 0,
+    calc(100% - var(--c) + 0.4px) 0,
+    100% calc(var(--c) - 0.4px),
+    100% calc(100% - var(--c) + 0.4px),
+    calc(100% - var(--c) + 0.4px) 100%,
+    calc(var(--c) - 0.4px) 100%,
+    0 calc(100% - var(--c) + 0.4px),
+    0 calc(var(--c) - 0.4px)
+  );
+  background: linear-gradient(180deg, #1e1a12 0%, #110f0b 100%);
+}
+
+/* Sculpted Tactical Buttons */
+.rts-btn {
+  --c: 6px;
+  clip-path: polygon(
+    var(--c) 0,
+    calc(100% - var(--c)) 0,
+    100% var(--c),
+    100% calc(100% - var(--c)),
+    calc(100% - var(--c)) 100%,
+    var(--c) 100%,
+    0 calc(100% - var(--c)),
+    0 var(--c)
+  );
+  color: #e6decd;
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), color 140ms ease;
+}
+
+.rts-btn::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  pointer-events: none;
+  background: linear-gradient(145deg, rgba(184, 137, 62, 0.6) 0%, rgba(92, 71, 36, 0.65) 100%);
+}
+
+.rts-btn::after {
+  content: "";
+  position: absolute;
+  inset: 1px;
+  z-index: -1;
+  pointer-events: none;
+  clip-path: polygon(
+    calc(var(--c) - 0.4px) 0,
+    calc(100% - var(--c) + 0.4px) 0,
+    100% calc(var(--c) - 0.4px),
+    100% calc(100% - var(--c) + 0.4px),
+    calc(100% - var(--c) + 0.4px) 100%,
+    calc(var(--c) - 0.4px) 100%,
+    0 calc(100% - var(--c) + 0.4px),
+    0 calc(var(--c) - 0.4px)
+  );
+  background: linear-gradient(180deg, #1a1f29 0%, #101319 100%);
+}
+
+.rts-btn:hover:not(:disabled)::before {
+  background: linear-gradient(145deg, #e2ba6d 0%, #9b7332 100%);
+}
+
+.rts-btn:hover:not(:disabled)::after {
+  background: linear-gradient(180deg, #242a36 0%, #151922 100%);
+}
+
+.rts-btn:hover:not(:disabled) {
+  color: #f8f2e4;
+}
+
+.rts-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.rts-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+/* Primary Sculpted Molten Bronze Action Button ("Start Veldslag") */
+.rts-btn-primary {
+  --c: 8px;
+  clip-path: polygon(
+    var(--c) 0,
+    calc(100% - var(--c)) 0,
+    100% var(--c),
+    100% calc(100% - var(--c)),
+    calc(100% - var(--c)) 100%,
+    var(--c) 100%,
+    0 calc(100% - var(--c)),
+    0 var(--c)
+  );
+  color: #0b0d11;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), filter 140ms ease;
+}
+
+.rts-btn-primary::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  pointer-events: none;
+  background: linear-gradient(160deg, #f7dea0 0%, #c99744 50%, #5c4016 100%);
+}
+
+.rts-btn-primary::after {
+  content: "";
+  position: absolute;
+  inset: 1.5px;
+  z-index: -1;
+  pointer-events: none;
+  clip-path: polygon(
+    calc(var(--c) - 0.8px) 0,
+    calc(100% - var(--c) + 0.8px) 0,
+    100% calc(var(--c) - 0.8px),
+    100% calc(100% - var(--c) + 0.8px),
+    calc(100% - var(--c) + 0.8px) 100%,
+    calc(var(--c) - 0.8px) 100%,
+    0 calc(100% - var(--c) + 0.8px),
+    0 calc(var(--c) - 0.8px)
+  );
+  background: linear-gradient(180deg, #dfb15b 0%, #b8893e 55%, #906626 100%);
+}
+
+.rts-btn-primary:hover:not(:disabled)::after {
+  background: linear-gradient(180deg, #ecc270 0%, #c99848 55%, #a1732d 100%);
+}
+
+.rts-btn-primary:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+/* Engraved Horizontal Divider */
+.rts-divider {
+  height: 1px;
+  background: linear-gradient(
+    90deg,
+    rgba(92, 71, 36, 0.15) 0%,
+    rgba(184, 137, 62, 0.45) 50%,
+    rgba(92, 71, 36, 0.15) 100%
+  );
+}
+
+/* Crisp Tabular Stat Table */
+.rts-stat-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.rts-stat-table tr {
+  border-bottom: 1px solid rgba(92, 71, 36, 0.25);
+}
+
+.rts-stat-table tr:last-child {
+  border-bottom: none;
+}
+
+.rts-stat-table th {
+  text-align: left;
+  font-weight: 500;
+  color: #9a907d;
+  padding: 5px 0;
+  font-size: 11px;
+}
+
+.rts-stat-table td {
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: #f0eadc;
+  padding: 5px 0;
+}
+
+/* Subtle Obsidian & Bronze Scrollbars for internal War-Room panes */
+.rts-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(184, 137, 62, 0.42) rgba(11, 13, 17, 0.6);
+}
+
+.rts-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.rts-scroll::-webkit-scrollbar-track {
+  background: rgba(11, 13, 17, 0.7);
+}
+
+.rts-scroll::-webkit-scrollbar-thumb {
+  background: rgba(184, 137, 62, 0.4);
+}
+
+.rts-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(217, 174, 95, 0.65);
+}
+
+/* Relic Bronze Age Slider */
 input[type="range"].age-slider {
   -webkit-appearance: none;
   appearance: none;
@@ -31,27 +495,35 @@ input[type="range"].age-slider {
 
 input[type="range"].age-slider::-webkit-slider-runnable-track {
   height: 4px;
-  border-radius: 2px;
-  background: #1e2636;
+  background: linear-gradient(90deg, #3c2e18, #7d5e2c);
+  border: 1px solid rgba(184, 137, 62, 0.35);
 }
 
 input[type="range"].age-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 18px;
-  height: 18px;
-  border-radius: 2px;
-  background: #d99b26;
-  border: 2px solid #090c12;
+  width: 16px;
+  height: 16px;
+  background: linear-gradient(145deg, #e8c074, #b8893e);
+  border: 2px solid #0b0d11;
+  clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
   margin-top: -7px;
   transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 input[type="range"].age-slider::-webkit-slider-thumb:hover {
-  transform: scale(1.12);
+  transform: scale(1.15);
 }
 
 input[type="range"].age-slider:focus-visible::-webkit-slider-thumb {
-  outline: 2px solid #f59e0b;
+  outline: 2px solid #d9ae5f;
   outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rts-subpanel,
+  .rts-btn,
+  .rts-btn-primary {
+    transition: none;
+  }
 }

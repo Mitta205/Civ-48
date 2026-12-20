@@ -16,7 +16,13 @@ import {
   getNextAgeUpgradeInfo,
   getUnitUnlockAge,
 } from '../engine/economyAndBuild';
-import { SpriteCanvas } from './DnaInspector';
+import {
+  EntityPortrait25D,
+  HeraldicCrest,
+  ResourceCostInline,
+  ResourceIcon,
+  SpriteCanvas,
+} from './DnaInspector';
 
 const BUILDING_ORDER: readonly BuildingClass[] = ['house', 'barracks', 'tower', 'nexus', 'fort'];
 const BUILDING_HOTKEYS: Record<BuildingClass, string> = {
@@ -45,41 +51,19 @@ function formatWorkerOrder(order: WorkerOrderType, carryKind: string | null): st
   if (order === 'attack') return 'Valt doel aan';
   if (order === 'gather') {
     const label =
-      carryKind === 'biomass' ? 'Biomassa' : carryKind === 'ore' ? 'Erts' : carryKind === 'aether' ? 'Aether' : 'Grondstof';
+      carryKind === 'biomass'
+        ? 'Biomassa'
+        : carryKind === 'ore'
+        ? 'Erts'
+        : carryKind === 'aether'
+        ? 'Aether'
+        : 'Grondstof';
     return `Oogst ${label}`;
   }
   if (order === 'return') return 'Levert in bij Nexus';
   if (order === 'build') return 'Bouwt fundering';
   if (order === 'move') return 'Onderweg';
   return 'In afwachting';
-}
-
-function CostRow({
-  cost,
-  resources,
-}: {
-  cost: ResourceCost;
-  resources: ResourceCost;
-}) {
-  return (
-    <div className="flex items-center gap-2 text-[11px] font-mono tabular-nums">
-      {cost.biomass > 0 && (
-        <span className={resources.biomass >= cost.biomass ? 'text-emerald-400' : 'text-rose-400'}>
-          B:{cost.biomass}
-        </span>
-      )}
-      {cost.ore > 0 && (
-        <span className={resources.ore >= cost.ore ? 'text-slate-300' : 'text-rose-400'}>
-          E:{cost.ore}
-        </span>
-      )}
-      {cost.aether > 0 && (
-        <span className={resources.aether >= cost.aether ? 'text-cyan-400' : 'text-rose-400'}>
-          A:{cost.aether}
-        </span>
-      )}
-    </div>
-  );
 }
 
 export interface CommandHudProps {
@@ -145,7 +129,8 @@ export function CommandHud({
       ? TRAINABLE_UNITS_BY_BUILDING[selectedBuilding.buildingClass]
       : [];
 
-  const showTrainGrid = selectedBuilding !== null && selectedBuilding.isConstructed && trainableUnits.length > 0;
+  const showTrainGrid =
+    selectedBuilding !== null && selectedBuilding.isConstructed && trainableUnits.length > 0;
   const popAtCap = hud ? hud.popUsed >= hud.popCap : false;
 
   const canStartAge =
@@ -156,52 +141,69 @@ export function CommandHud({
 
   return (
     <>
-      {/* Top Tactical Resource & DNA Bar */}
-      <header className="pointer-events-none absolute top-0 left-0 right-0 z-20 flex h-12 items-center justify-between gap-4 border-b border-slate-800/90 bg-[#090C12]/94 px-4 backdrop-blur">
-        {/* Zone 1: Faction & Current Age */}
-        <div className="pointer-events-auto flex items-center gap-3 min-w-0 shrink-0">
-          <span
-            className="h-3 w-3 shrink-0 rounded-xs"
-            style={{ backgroundColor: playerParticipant.teamColor }}
+      {/* Top Tactical Resource & Relic Bronze Command Bar */}
+      <header className="pointer-events-none rts-topbar absolute top-0 left-0 right-0 z-20 flex h-12 items-center justify-between gap-4 px-4">
+        {/* Zone 1: Heraldic Crest, Faction Name & Current Age */}
+        <div className="pointer-events-auto flex items-center gap-2.5 min-w-0 shrink-0">
+          <HeraldicCrest
+            profile={playerParticipant.profile}
+            teamColor={playerParticipant.teamColor}
+            size={28}
           />
-          <span className="font-display text-sm font-bold tracking-wide text-slate-50 truncate max-w-44">
+          <span className="font-display text-sm font-bold tracking-wide text-[#F0EADC] truncate max-w-44">
             {hud?.playerFactionName ?? playerParticipant.profile.factionName}
           </span>
-          <span className="text-slate-600" aria-hidden="true">·</span>
-          <span className="text-xs font-semibold text-amber-300 whitespace-nowrap">
+          <span className="text-[#5C4724]" aria-hidden="true">·</span>
+          <span className="font-mono text-xs font-semibold text-[#E8C074] whitespace-nowrap">
             Tijdperk {AGE_ROMAN[age]}
           </span>
         </div>
 
-        {/* Zone 2: Live Resources, Population & Active DNA Mutations (Clean Unboxed Metadata) */}
+        {/* Zone 2: Live SVG Resource Counters, Population & Active DNA Mutations */}
         {hud && (
-          <div className="hidden lg:flex items-center gap-3 text-xs font-mono tabular-nums text-slate-200 min-w-0 overflow-hidden">
-            <span className="whitespace-nowrap">
-              <span className="text-emerald-400">Biomassa</span> {hud.resources.biomass}
+          <div className="hidden lg:flex items-center gap-3.5 text-xs font-mono tabular-nums text-[#F0EADC] min-w-0 overflow-hidden">
+            <span className="inline-flex items-center gap-1.5 whitespace-nowrap" title="Biomassa">
+              <ResourceIcon kind="biomass" className="w-4 h-4" />
+              <span className="text-emerald-300 font-semibold">{hud.resources.biomass}</span>
             </span>
-            <span className="text-slate-700" aria-hidden="true">·</span>
-            <span className="whitespace-nowrap">
-              <span className="text-slate-300">Erts</span> {hud.resources.ore}
+            <span className="text-[#5C4724]" aria-hidden="true">·</span>
+            <span className="inline-flex items-center gap-1.5 whitespace-nowrap" title="Erts">
+              <ResourceIcon kind="ore" className="w-4 h-4" />
+              <span className="text-[#E3D7BF] font-semibold">{hud.resources.ore}</span>
             </span>
-            <span className="text-slate-700" aria-hidden="true">·</span>
-            <span className="whitespace-nowrap">
-              <span className="text-cyan-400">Aether</span> {hud.resources.aether}
+            <span className="text-[#5C4724]" aria-hidden="true">·</span>
+            <span className="inline-flex items-center gap-1.5 whitespace-nowrap" title="Aether">
+              <ResourceIcon kind="aether" className="w-4 h-4" />
+              <span className="text-sky-300 font-semibold">{hud.resources.aether}</span>
             </span>
-            <span className="text-slate-700" aria-hidden="true">·</span>
-            <span className={`whitespace-nowrap ${popAtCap ? 'text-amber-300 font-semibold' : 'text-slate-200'}`}>
-              Pop {hud.popUsed}/{hud.popCap}{popAtCap ? ' (Vol)' : ''}
+            <span className="text-[#5C4724]" aria-hidden="true">·</span>
+            <span
+              title="Populatie"
+              className={`inline-flex items-center gap-1.5 whitespace-nowrap ${
+                popAtCap ? 'text-[#F5D692] font-bold' : 'text-[#D5CBB8]'
+              }`}
+            >
+              <ResourceIcon kind="pop" className="w-4 h-4" />
+              <span>
+                {hud.popUsed}/{hud.popCap}
+                {popAtCap ? ' (Vol)' : ''}
+              </span>
             </span>
-            <span className="text-slate-700" aria-hidden="true">|</span>
-            <span className="font-sans text-[11px] text-slate-300 truncate">
-              {hud.activeMutations.join(' · ')}
-            </span>
+            {hud.activeMutations.length > 0 && (
+              <>
+                <span className="text-[#5C4724]" aria-hidden="true">|</span>
+                <span className="font-sans text-[11px] text-[#B5A992] truncate">
+                  {hud.activeMutations.join(' · ')}
+                </span>
+              </>
+            )}
           </div>
         )}
 
-        {/* Zone 3: Clock & Navigation Actions */}
-        <div className="pointer-events-auto flex items-center gap-2.5 shrink-0">
+        {/* Zone 3: Clock & Tactical Actions */}
+        <div className="pointer-events-auto flex items-center gap-2 shrink-0">
           {hud && (
-            <span className="hidden xl:inline text-xs font-mono tabular-nums text-slate-400 whitespace-nowrap">
+            <span className="hidden xl:inline text-xs font-mono tabular-nums text-[#9A907D] whitespace-nowrap mr-1">
               {formatClock(hud.elapsedSeconds)} · {Math.round(hud.zoom * 100)}%
             </span>
           )}
@@ -209,16 +211,14 @@ export function CommandHud({
             type="button"
             onClick={onToggleScanner}
             title="Open of sluit de in-game DNA Scanner (G)"
-            className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-              scannerOpen
-                ? 'border-cyan-400/70 bg-cyan-500/20 text-cyan-100'
-                : 'border-slate-700 bg-[#111622] text-slate-200 hover:bg-[#1B2335]'
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium whitespace-nowrap cursor-pointer ${
+              scannerOpen ? 'rts-subpanel-active text-[#F5D692]' : 'rts-btn'
             }`}
           >
-            <Dna className="h-3.5 w-3.5 text-cyan-400" />
+            <Dna className="h-3.5 w-3.5 text-[#D9AE5F]" />
             DNA Scanner
             {enemyCodonTotal > 0 && (
-              <span className="font-mono text-[10px] tabular-nums text-cyan-300">
+              <span className="font-mono text-[10px] tabular-nums text-[#E8C074]">
                 {enemyDecodedTotal}/{enemyCodonTotal}
               </span>
             )}
@@ -227,33 +227,34 @@ export function CommandHud({
             type="button"
             onClick={onCenterNexus}
             title="Centreer camera op Nexus (H of Spatie)"
-            className="inline-flex items-center gap-1.5 rounded border border-slate-700 bg-[#111622] px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-[#1B2335] transition-colors whitespace-nowrap cursor-pointer"
+            className="rts-btn inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium whitespace-nowrap cursor-pointer"
           >
-            <Crosshair className="h-3.5 w-3.5 text-amber-400" />
+            <Crosshair className="h-3.5 w-3.5 text-[#D9AE5F]" />
             Nexus
           </button>
           <button
             type="button"
             onClick={onExitBattle}
-            className="inline-flex items-center gap-1.5 rounded border border-slate-700 bg-[#111622] px-3 py-1.5 text-xs font-medium text-slate-100 hover:bg-[#1B2335] transition-colors whitespace-nowrap cursor-pointer"
+            className="rts-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium whitespace-nowrap cursor-pointer"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            DNA-Lab
+            Oorlogskamer
           </button>
         </div>
       </header>
 
       {/* Active Placement Mode Banner */}
       {placementBuilding && (
-        <div className="pointer-events-auto absolute top-14 left-1/2 z-20 -translate-x-1/2 flex items-center gap-3 rounded border border-emerald-500/50 bg-[#0B1218]/95 px-4 py-2 text-xs text-slate-100 shadow-lg backdrop-blur">
+        <div className="pointer-events-auto rts-panel-elevated absolute top-14 left-1/2 z-20 -translate-x-1/2 flex items-center gap-3 px-4 py-2 text-xs text-[#F0EADC] shadow-xl">
           <Hammer className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
           <span className="whitespace-nowrap">
-            Plaatsing actief: <strong className="text-emerald-300">{ageMod.buildings[placementBuilding].name}</strong> — Linksklik op vrij terrein · Rechtsklik of Esc om te annuleren
+            Plaatsing actief:{' '}
+            <strong className="text-[#F5D692]">{ageMod.buildings[placementBuilding].name}</strong> — Linksklik op vrij terrein · Rechtsklik of Esc om te annuleren
           </span>
           <button
             type="button"
             onClick={() => onSelectPlacement(null)}
-            className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[11px] text-slate-300 hover:text-white cursor-pointer whitespace-nowrap"
+            className="rts-btn px-2.5 py-0.5 text-[11px] cursor-pointer whitespace-nowrap"
           >
             Annuleer
           </button>
@@ -262,13 +263,11 @@ export function CommandHud({
 
       {/* Age Evolution Mutation Toast */}
       {hud?.mutationToast && !placementBuilding && (
-        <div className="pointer-events-none absolute top-15 left-1/2 z-20 -translate-x-1/2 rounded border border-amber-400/50 bg-[#0C111C]/95 px-5 py-2.5 text-center shadow-lg backdrop-blur">
-          <div className="font-display text-sm font-bold text-amber-300">
+        <div className="pointer-events-none rts-panel-elevated absolute top-15 left-1/2 z-20 -translate-x-1/2 px-5 py-2.5 text-center shadow-xl">
+          <div className="font-display text-sm font-bold text-[#F5D692]">
             {hud.mutationToast.title}
           </div>
-          <div className="text-xs text-slate-200 mt-0.5">
-            {hud.mutationToast.detail}
-          </div>
+          <div className="text-xs text-[#D5CBB8] mt-0.5">{hud.mutationToast.detail}</div>
         </div>
       )}
 
@@ -279,63 +278,82 @@ export function CommandHud({
           onClick={() => {
             if (!scannerOpen) onToggleScanner();
           }}
-          className={`pointer-events-auto absolute left-1/2 z-20 -translate-x-1/2 flex items-center gap-2.5 rounded border border-cyan-400/55 bg-[#09131E]/95 px-4 py-2 shadow-lg backdrop-blur hover:border-cyan-300 transition-colors cursor-pointer ${
+          className={`pointer-events-auto rts-panel-elevated absolute left-1/2 z-20 -translate-x-1/2 flex items-center gap-2.5 px-4 py-2 shadow-xl cursor-pointer ${
             hud.mutationToast ? 'top-32' : 'top-15'
           }`}
         >
-          <Dna className="h-4 w-4 text-cyan-400 shrink-0" />
+          <Dna className="h-4 w-4 text-[#D9AE5F] shrink-0" />
           <div className="text-left">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-cyan-200 whitespace-nowrap">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-[#F5D692] whitespace-nowrap">
               <span
-                className="h-2 w-2 rounded-xs shrink-0"
+                className="h-2 w-2 shrink-0 rotate-45"
                 style={{ backgroundColor: hud.decodeToast.teamColor }}
               />
               <span>{hud.decodeToast.message}</span>
             </div>
-            <div className="text-[11px] text-slate-400">
+            <div className="text-[11px] text-[#9A907D]">
               {hud.decodeToast.factionName} · Klik om DNA Scanner (G) te openen
             </div>
           </div>
         </button>
       )}
 
-      {/* Compact Resource Strip on Narrow Screens */}
+      {/* Compact SVG Resource Strip on Narrow Screens */}
       {hud && (
-        <div className="pointer-events-none absolute top-12 left-0 right-0 z-10 flex lg:hidden items-center justify-center gap-3 border-b border-slate-800/80 bg-[#090C12]/90 px-3 py-1 text-[11px] font-mono tabular-nums text-slate-200">
-          <span className="text-emerald-400">B:{hud.resources.biomass}</span>
-          <span className="text-slate-300">E:{hud.resources.ore}</span>
-          <span className="text-cyan-400">A:{hud.resources.aether}</span>
-          <span className={popAtCap ? 'text-amber-300 font-semibold' : 'text-slate-200'}>
-            Pop {hud.popUsed}/{hud.popCap}
+        <div className="pointer-events-none absolute top-12 left-0 right-0 z-10 flex lg:hidden items-center justify-center gap-4 border-b border-[#5C4724]/50 bg-[#0B0D11]/95 px-3 py-1 text-[11px] font-mono tabular-nums text-[#F0EADC]">
+          <span className="inline-flex items-center gap-1 text-emerald-300">
+            <ResourceIcon kind="biomass" className="w-3.5 h-3.5" />
+            {hud.resources.biomass}
+          </span>
+          <span className="inline-flex items-center gap-1 text-[#E3D7BF]">
+            <ResourceIcon kind="ore" className="w-3.5 h-3.5" />
+            {hud.resources.ore}
+          </span>
+          <span className="inline-flex items-center gap-1 text-sky-300">
+            <ResourceIcon kind="aether" className="w-3.5 h-3.5" />
+            {hud.resources.aether}
+          </span>
+          <span
+            className={`inline-flex items-center gap-1 ${
+              popAtCap ? 'text-[#F5D692] font-semibold' : 'text-[#D5CBB8]'
+            }`}
+          >
+            <ResourceIcon kind="pop" className="w-3.5 h-3.5" />
+            {hud.popUsed}/{hud.popCap}
           </span>
         </div>
       )}
 
-      {/* Age of Empires-Style Bottom Command Dock */}
+      {/* Relic Bronze & Obsidian Bottom Command Dock */}
       <section
         aria-label="Commando-interface"
-        className="pointer-events-auto absolute bottom-3 left-3 right-52 z-20 max-w-4xl rounded-md border border-slate-800 bg-[#0B0F18]/94 backdrop-blur"
+        className="pointer-events-auto rts-panel-elevated absolute bottom-3 left-3 right-52 z-20 max-w-4xl shadow-2xl"
       >
-        <div className="grid grid-cols-1 md:grid-cols-12 divide-y md:divide-y-0 md:divide-x divide-slate-800/90">
-          {/* Column 1: Selection & Production Queue Inspector */}
-          <div className="md:col-span-4 p-3 min-h-[124px] flex flex-col justify-between gap-2">
+        <div className="grid grid-cols-1 md:grid-cols-12 divide-y md:divide-y-0 md:divide-x divide-[#5C4724]/50">
+          {/* Column 1: Large 2.5D Portrait & Selection / Production Queue Inspector */}
+          <div className="md:col-span-4 p-3 min-h-[136px] flex flex-col justify-between gap-2">
             {singleUnit && (
               <div className="flex items-start gap-3">
-                <SpriteCanvas
-                  surface={playerSprites.units[singleUnit.unitClass]}
-                  size={50}
-                  className="shrink-0 rounded bg-[#111622] border border-slate-800"
-                />
+                <div className="rts-subpanel p-0.5 shrink-0">
+                  <EntityPortrait25D
+                    profile={playerParticipant.profile}
+                    teamColor={playerParticipant.teamColor}
+                    age={age}
+                    unitClass={singleUnit.unitClass}
+                    stealthed={singleUnit.stealthed}
+                    size={86}
+                  />
+                </div>
                 <div className="min-w-0 flex-1 space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-slate-100 truncate">
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="font-display text-xs font-bold text-[#F0EADC] truncate">
                       {singleUnit.name}
                     </span>
-                    <span className="text-[11px] font-mono tabular-nums text-slate-400 whitespace-nowrap">
-                      {singleUnit.hp}/{singleUnit.maxHp} HP
+                    <span className="text-[10px] font-mono tabular-nums text-[#B5A992] whitespace-nowrap">
+                      {singleUnit.hp}/{singleUnit.maxHp}
                     </span>
                   </div>
-                  <div className="h-1.5 w-full overflow-hidden rounded-xs bg-slate-800">
+                  <div className="h-1.5 w-full overflow-hidden bg-[#07090C] border border-[#5C4724]/55">
                     <div
                       className="h-full bg-emerald-400"
                       style={{ width: `${Math.round((singleUnit.hp / singleUnit.maxHp) * 100)}%` }}
@@ -343,27 +361,30 @@ export function CommandHud({
                   </div>
                   {singleUnit.unitClass === 'worker' ? (
                     <div className="space-y-1">
-                      <div className="flex items-center justify-between text-[11px] text-slate-300">
+                      <div className="flex items-center justify-between text-[11px] text-[#D5CBB8]">
                         <span className="truncate">
                           {formatWorkerOrder(singleUnit.order, singleUnit.carryKind)}
                         </span>
-                        <span className="font-mono tabular-nums text-slate-400 whitespace-nowrap">
-                          Lading {singleUnit.carryAmount}/{singleUnit.carryCapacity}
+                        <span className="font-mono tabular-nums text-[#9A907D] whitespace-nowrap">
+                          {singleUnit.carryAmount}/{singleUnit.carryCapacity}
                         </span>
                       </div>
-                      <div className="h-1 w-full overflow-hidden rounded-xs bg-slate-800">
+                      <div className="h-1 w-full overflow-hidden bg-[#07090C] border border-[#5C4724]/45">
                         <div
                           className={
                             singleUnit.carryKind === 'aether'
-                              ? 'h-full bg-cyan-400'
+                              ? 'h-full bg-sky-400'
                               : singleUnit.carryKind === 'ore'
-                              ? 'h-full bg-slate-300'
+                              ? 'h-full bg-[#D8C9AA]'
                               : 'h-full bg-emerald-400'
                           }
                           style={{
                             width: `${
                               singleUnit.carryCapacity > 0
-                                ? Math.min(100, Math.round((singleUnit.carryAmount / singleUnit.carryCapacity) * 100))
+                                ? Math.min(
+                                    100,
+                                    Math.round((singleUnit.carryAmount / singleUnit.carryCapacity) * 100)
+                                  )
                                 : 0
                             }%`,
                           }}
@@ -371,15 +392,17 @@ export function CommandHud({
                       </div>
                     </div>
                   ) : (
-                    <div className="space-y-0.5 text-[11px] font-mono tabular-nums text-slate-400">
+                    <div className="space-y-0.5 text-[11px] font-mono tabular-nums text-[#9A907D]">
                       <div>
                         Snelheid {singleUnit.speed} · Zicht {singleUnit.visionTiles}t
                       </div>
                       {singleUnit.stealthed ? (
-                        <div className="text-violet-300 font-sans">Gecamoufleerd (Nox Hinderlaag)</div>
+                        <div className="text-violet-300 font-sans">Gecamoufleerd (Nox)</div>
                       ) : singleUnit.order === 'attack' ? (
                         <div className="text-rose-300 font-sans">In gevecht · Valt doel aan</div>
-                      ) : null}
+                      ) : (
+                        <div className="text-[#857C6C] font-sans">Gereed voor bevelen</div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -389,21 +412,21 @@ export function CommandHud({
             {multiUnits && (
               <div className="space-y-2">
                 <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-slate-100">
-                    {multiUnits.length} eenheden geselecteerd
+                  <span className="font-display font-bold text-[#F0EADC]">
+                    {multiUnits.length} eenheden
                   </span>
-                  <span className="text-[11px] text-slate-400">
-                    {hud?.hasWorkerSelected ? 'Rechtsklik: Oogst/Bouw/Aanval' : 'Rechtsklik: Verplaats / Aanval'}
+                  <span className="text-[10px] text-[#9A907D] truncate">
+                    {hud?.hasWorkerSelected ? 'Rechtsklik: Oogst / Bouw' : 'Rechtsklik: Verplaats / Aanval'}
                   </span>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   {groupedSummary.map((g) => (
                     <div
                       key={g.unitClass}
-                      className="flex items-center gap-1.5 rounded border border-slate-800 bg-[#111622] px-2 py-1"
+                      className="rts-subpanel flex items-center gap-1.5 px-2 py-1"
                     >
                       <SpriteCanvas surface={playerSprites.units[g.unitClass]} size={24} />
-                      <span className="text-[11px] font-mono tabular-nums text-slate-200 whitespace-nowrap">
+                      <span className="text-[11px] font-mono tabular-nums text-[#F0EADC] whitespace-nowrap">
                         {g.count}× {g.name}
                       </span>
                     </div>
@@ -414,37 +437,43 @@ export function CommandHud({
 
             {selectedBuilding && (
               <div className="space-y-2">
-                <div className="flex items-start gap-2.5">
-                  <SpriteCanvas
-                    surface={playerSprites.buildings[selectedBuilding.buildingClass]}
-                    size={46}
-                    className="shrink-0 rounded bg-[#111622] border border-slate-800"
-                  />
+                <div className="flex items-start gap-3">
+                  <div className="rts-subpanel p-0.5 shrink-0">
+                    <EntityPortrait25D
+                      profile={playerParticipant.profile}
+                      teamColor={playerParticipant.teamColor}
+                      age={age}
+                      buildingClass={selectedBuilding.buildingClass}
+                      isConstructed={selectedBuilding.isConstructed}
+                      buildProgress={selectedBuilding.buildProgress}
+                      size={84}
+                    />
+                  </div>
                   <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-slate-100 truncate">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="font-display text-xs font-bold text-[#F0EADC] truncate">
                         {selectedBuilding.name}
                       </span>
-                      <span className="text-[11px] font-mono tabular-nums text-slate-400 whitespace-nowrap">
+                      <span className="text-[10px] font-mono tabular-nums text-[#B5A992] whitespace-nowrap">
                         {selectedBuilding.hp}/{selectedBuilding.maxHp}
                       </span>
                     </div>
-                    <div className="h-1.5 w-full overflow-hidden rounded-xs bg-slate-800">
+                    <div className="h-1.5 w-full overflow-hidden bg-[#07090C] border border-[#5C4724]/55">
                       <div
-                        className={selectedBuilding.isConstructed ? 'h-full bg-emerald-400' : 'h-full bg-amber-400'}
+                        className={selectedBuilding.isConstructed ? 'h-full bg-emerald-400' : 'h-full bg-[#D9AE5F]'}
                         style={{
                           width: `${Math.round((selectedBuilding.hp / selectedBuilding.maxHp) * 100)}%`,
                         }}
                       />
                     </div>
                     {!selectedBuilding.isConstructed ? (
-                      <div className="text-[11px] font-mono tabular-nums text-amber-300">
+                      <div className="text-[11px] font-mono tabular-nums text-[#E8C074]">
                         In aanbouw · {Math.round(selectedBuilding.buildProgress * 100)}%
                       </div>
                     ) : (
-                      <div className="text-[11px] text-slate-400">
+                      <div className="text-[11px] text-[#9A907D] leading-snug">
                         {trainableUnits.length > 0
-                          ? 'Rechtsklik kaart: Verzamelpunt instellen'
+                          ? 'Rechtsklik kaart: Verzamelpunt'
                           : `Zicht ${selectedBuilding.visionTiles}t · Operationeel`}
                       </div>
                     )}
@@ -453,20 +482,20 @@ export function CommandHud({
 
                 {/* Live Training Queue with Progress Bar */}
                 {selectedBuilding.isConstructed && selectedBuilding.trainQueue.length > 0 && (
-                  <div className="space-y-1.5 pt-1 border-t border-slate-800/80">
+                  <div className="space-y-1.5 pt-1.5 border-t border-[#5C4724]/45">
                     <div className="flex items-center justify-between text-[11px]">
-                      <span className="text-slate-200 truncate">
+                      <span className="text-[#E6DEC8] truncate">
                         Traint: <strong>{selectedBuilding.trainQueue[0].name}</strong>
                       </span>
-                      <span className="font-mono tabular-nums text-slate-400 whitespace-nowrap">
+                      <span className="font-mono tabular-nums text-[#D9AE5F] whitespace-nowrap">
                         {selectedBuilding.blockedByPop
                           ? 'Wacht op Pop'
                           : `${Math.round(selectedBuilding.trainQueue[0].progress * 100)}% (${selectedBuilding.trainQueue[0].remainingSeconds}s)`}
                       </span>
                     </div>
-                    <div className="h-1.5 w-full overflow-hidden rounded-xs bg-slate-800">
+                    <div className="h-1.5 w-full overflow-hidden bg-[#07090C] border border-[#5C4724]/55">
                       <div
-                        className={selectedBuilding.blockedByPop ? 'h-full bg-amber-400' : 'h-full bg-cyan-400'}
+                        className={selectedBuilding.blockedByPop ? 'h-full bg-amber-400' : 'h-full bg-[#D9AE5F]'}
                         style={{ width: `${Math.round(selectedBuilding.trainQueue[0].progress * 100)}%` }}
                       />
                     </div>
@@ -477,13 +506,11 @@ export function CommandHud({
                           type="button"
                           onClick={() => onCancelQueueItem(selectedBuilding.id, item.id)}
                           title={`Annuleer ${item.name} (100% teruggave)`}
-                          className="group relative flex h-7 w-7 items-center justify-center rounded border border-slate-700 bg-[#111622] hover:border-rose-500 cursor-pointer"
+                          className="rts-subpanel group relative flex h-7 w-7 items-center justify-center cursor-pointer"
                         >
                           <SpriteCanvas surface={playerSprites.units[item.unitClass]} size={20} />
-                          {idx === 0 && (
-                            <span className="sr-only">Actief in wachtrij</span>
-                          )}
-                          <span className="absolute inset-0 hidden items-center justify-center rounded bg-rose-950/80 text-rose-200 group-hover:flex">
+                          {idx === 0 && <span className="sr-only">Actief in wachtrij</span>}
+                          <span className="absolute inset-0 hidden items-center justify-center bg-rose-950/85 text-rose-200 group-hover:flex">
                             <X className="h-3.5 w-3.5" />
                           </span>
                         </button>
@@ -495,28 +522,41 @@ export function CommandHud({
             )}
 
             {!singleUnit && !multiUnits && !selectedBuilding && (
-              <div className="flex flex-col justify-between h-full gap-1.5">
-                <div className="text-xs font-semibold text-slate-200">
-                  Genetische Economie — Tijdperk {AGE_ROMAN[age]}
-                </div>
-                <div className="text-[11px] font-mono tabular-nums text-slate-400 space-y-0.5">
-                  <div>Oogstsnelheid ×{ageMod.gatherRateMult.toFixed(2)} · Draagcap {Math.max(6, Math.round(10 + ageMod.carryCapacityBonus))}</div>
-                  <div>Bouwsnelheid ×{ageMod.buildSpeedMult.toFixed(2)} · Upgrade-kosten ×{ageMod.ageUpgradeCostMult.toFixed(2)}</div>
-                </div>
-                <div className="text-[11px] text-slate-400">
-                  Selecteer werkers om te oogsten/bouwen of selecteer Nexus/Kazerne om te trainen.
+              <div className="flex items-center gap-3 h-full">
+                <HeraldicCrest
+                  profile={playerParticipant.profile}
+                  teamColor={playerParticipant.teamColor}
+                  size={64}
+                />
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="font-display text-xs font-bold text-[#F0EADC]">
+                    Genetische Economie · T{AGE_ROMAN[age]}
+                  </div>
+                  <div className="text-[11px] font-mono tabular-nums text-[#B5A992] space-y-0.5">
+                    <div>
+                      Oogst ×{ageMod.gatherRateMult.toFixed(2)} · Cap{' '}
+                      {Math.max(6, Math.round(10 + ageMod.carryCapacityBonus))}
+                    </div>
+                    <div>
+                      Bouw ×{ageMod.buildSpeedMult.toFixed(2)} · Evolutie ×
+                      {ageMod.ageUpgradeCostMult.toFixed(2)}
+                    </div>
+                  </div>
+                  <div className="text-[10px] text-[#857C6C]">
+                    Selecteer een eenheid of gebouw voor tactische bevelen.
+                  </div>
                 </div>
               </div>
             )}
           </div>
 
-          {/* Column 2: Command Grid (Build Blueprints OR Unit Training Buttons) */}
+          {/* Column 2: Command Grid (Build Blueprints OR Unit Training with SVG Costs) */}
           <div className="md:col-span-5 p-3 flex flex-col justify-between gap-2">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-slate-200">
+              <span className="font-display text-xs font-bold text-[#E6DEC8]">
                 {showTrainGrid ? 'Eenheden Trainen' : 'Gebouwen Plaatsen'}
               </span>
-              <span className="text-[11px] text-slate-400 whitespace-nowrap">
+              <span className="text-[10px] font-mono text-[#9A907D] whitespace-nowrap">
                 {showTrainGrid
                   ? `Wachtrij ${selectedBuilding?.trainQueue.length ?? 0}/5`
                   : 'Sneltoets 1-5 · Groen = vrij'}
@@ -531,7 +571,9 @@ export function CommandHud({
                   const locked = age < unlockAge;
                   const affordable = canAfford(resources, bp.cost);
                   const queueFull = selectedBuilding.trainQueue.length >= 5;
-                  const queuedCount = selectedBuilding.trainQueue.filter((q) => q.unitClass === uClass).length;
+                  const queuedCount = selectedBuilding.trainQueue.filter(
+                    (q) => q.unitClass === uClass
+                  ).length;
                   const disabled = locked || !affordable || queueFull;
 
                   return (
@@ -541,30 +583,30 @@ export function CommandHud({
                       disabled={disabled}
                       onClick={() => onTrainUnit(selectedBuilding.id, uClass)}
                       title={`${bp.name} (${bp.roleLabel}) — ${bp.countersText}`}
-                      className={`flex flex-col items-start gap-1 rounded border p-2 text-left transition-colors ${
+                      className={`flex flex-col items-start gap-1 p-2 text-left ${
                         disabled
-                          ? 'border-slate-800/80 bg-[#0D111A] opacity-55 cursor-not-allowed'
-                          : 'border-slate-700 bg-[#121826] hover:border-cyan-400/70 hover:bg-[#172033] cursor-pointer'
+                          ? 'rts-subpanel opacity-50 cursor-not-allowed'
+                          : 'rts-subpanel rts-subpanel-interactive cursor-pointer'
                       }`}
                     >
                       <div className="flex w-full items-center justify-between gap-1">
                         <SpriteCanvas surface={playerSprites.units[uClass]} size={26} />
                         {queuedCount > 0 ? (
-                          <span className="text-[11px] font-mono tabular-nums font-semibold text-cyan-300">
+                          <span className="text-[11px] font-mono tabular-nums font-bold text-[#F5D692]">
                             ×{queuedCount}
                           </span>
                         ) : locked ? (
-                          <Lock className="h-3.5 w-3.5 text-slate-500" />
+                          <Lock className="h-3.5 w-3.5 text-[#756C5C]" />
                         ) : (
-                          <span className="text-[10px] font-mono tabular-nums text-slate-400">
+                          <span className="text-[10px] font-mono tabular-nums text-[#9A907D]">
                             {Math.round(bp.trainTime)}s
                           </span>
                         )}
                       </div>
-                      <div className="w-full text-xs font-semibold text-slate-100 truncate">
+                      <div className="w-full text-[11px] font-semibold text-[#F0EADC] truncate">
                         {bp.name}
                       </div>
-                      <CostRow cost={bp.cost} resources={resources} />
+                      <ResourceCostInline cost={bp.cost} resources={resources} compact />
                     </button>
                   );
                 })}
@@ -589,32 +631,32 @@ export function CommandHud({
                           ? `${bp.name} — Beschikbaar vanaf Tijdperk ${AGE_ROMAN[unlockAge]}`
                           : `${bp.name} (${bp.roleLabel}) — Sneltoets ${BUILDING_HOTKEYS[bClass]}`
                       }
-                      className={`flex flex-col items-start gap-1 rounded border p-1.5 text-left transition-colors ${
+                      className={`flex flex-col items-start gap-1 p-1.5 text-left ${
                         isActive
-                          ? 'border-emerald-400 bg-emerald-950/50 cursor-pointer'
+                          ? 'rts-subpanel-active cursor-pointer'
                           : locked
-                          ? 'border-slate-800/80 bg-[#0D111A] opacity-50 cursor-not-allowed'
+                          ? 'rts-subpanel opacity-45 cursor-not-allowed'
                           : affordable
-                          ? 'border-slate-700 bg-[#121826] hover:border-slate-500 hover:bg-[#192235] cursor-pointer'
-                          : 'border-slate-800 bg-[#0F141F] opacity-75 hover:border-slate-700 cursor-pointer'
+                          ? 'rts-subpanel rts-subpanel-interactive cursor-pointer'
+                          : 'rts-subpanel opacity-75 cursor-pointer'
                       }`}
                     >
                       <div className="flex w-full items-center justify-between">
                         <SpriteCanvas surface={playerSprites.buildings[bClass]} size={24} />
                         {locked ? (
-                          <span className="text-[10px] font-mono text-amber-400">
+                          <span className="text-[10px] font-mono text-[#D9AE5F]">
                             T{AGE_ROMAN[unlockAge]}
                           </span>
                         ) : (
-                          <span className="text-[10px] font-mono text-slate-500">
+                          <span className="text-[10px] font-mono text-[#9A907D]">
                             {BUILDING_HOTKEYS[bClass]}
                           </span>
                         )}
                       </div>
-                      <div className="w-full text-[11px] font-semibold text-slate-100 truncate">
+                      <div className="w-full text-[11px] font-semibold text-[#F0EADC] truncate">
                         {bp.name}
                       </div>
-                      <CostRow cost={bp.cost} resources={resources} />
+                      <ResourceCostInline cost={bp.cost} resources={resources} compact />
                     </button>
                   );
                 })}
@@ -625,10 +667,10 @@ export function CommandHud({
           {/* Column 3: Tijdperk I -> IV Evolution Upgrade */}
           <div className="md:col-span-3 p-3 flex flex-col justify-between gap-2">
             <div className="flex items-center justify-between gap-1">
-              <span className="text-xs font-semibold text-slate-200 whitespace-nowrap">
+              <span className="font-display text-xs font-bold text-[#E6DEC8] whitespace-nowrap">
                 Tijdperk-Evolutie
               </span>
-              <span className="text-[11px] font-mono text-amber-300 whitespace-nowrap">
+              <span className="text-[11px] font-mono text-[#E8C074] whitespace-nowrap">
                 {AGE_ROMAN[age]} / IV
               </span>
             </div>
@@ -636,41 +678,39 @@ export function CommandHud({
             {hud?.ageUpgrade ? (
               <div className="space-y-2">
                 <div className="flex items-center justify-between text-[11px]">
-                  <span className="text-amber-300 font-medium">
+                  <span className="text-[#F5D692] font-semibold">
                     Naar Tijdperk {AGE_ROMAN[hud.ageUpgrade.targetAge]}
                   </span>
-                  <span className="font-mono tabular-nums text-slate-300">
+                  <span className="font-mono tabular-nums text-[#D5CBB8]">
                     {Math.round(hud.ageUpgrade.progress * 100)}% ({hud.ageUpgrade.remainingSeconds}s)
                   </span>
                 </div>
-                <div className="h-2 w-full overflow-hidden rounded-xs bg-slate-800">
+                <div className="h-2 w-full overflow-hidden bg-[#07090C] border border-[#5C4724]/60">
                   <div
-                    className="h-full bg-amber-400"
+                    className="h-full bg-[#D9AE5F]"
                     style={{ width: `${Math.round(hud.ageUpgrade.progress * 100)}%` }}
                   />
                 </div>
                 <button
                   type="button"
                   onClick={onCancelAgeUpgrade}
-                  className="w-full rounded border border-slate-700 bg-[#121826] px-2.5 py-1 text-[11px] text-slate-300 hover:border-rose-500 hover:text-rose-200 cursor-pointer whitespace-nowrap"
+                  className="rts-btn w-full px-2.5 py-1 text-[11px] cursor-pointer whitespace-nowrap"
                 >
                   Annuleer upgrade
                 </button>
               </div>
             ) : nextAgeInfo ? (
               <div className="space-y-1.5">
-                <p className="text-[11px] text-slate-400 leading-snug line-clamp-2">
+                <p className="text-[11px] text-[#A89E8B] leading-snug line-clamp-2">
                   {nextAgeInfo.unlockSummary}
                 </p>
-                <CostRow cost={nextAgeInfo.cost} resources={resources} />
+                <ResourceCostInline cost={nextAgeInfo.cost} resources={resources} />
                 <button
                   type="button"
                   disabled={!canStartAge}
                   onClick={onStartAgeUpgrade}
-                  className={`flex w-full items-center justify-center gap-1.5 rounded border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                    canStartAge
-                      ? 'border-amber-400/70 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25 cursor-pointer'
-                      : 'border-slate-800 bg-[#101520] text-slate-500 cursor-not-allowed'
+                  className={`flex w-full items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap ${
+                    canStartAge ? 'rts-btn-primary cursor-pointer' : 'rts-btn cursor-not-allowed'
                   }`}
                 >
                   <ArrowUpCircle className="h-3.5 w-3.5 shrink-0" />
@@ -679,11 +719,11 @@ export function CommandHud({
               </div>
             ) : (
               <div className="space-y-1">
-                <div className="text-xs font-semibold text-amber-300">
+                <div className="font-display text-xs font-bold text-[#F5D692]">
                   Maximale Evolutie
                 </div>
-                <p className="text-[11px] text-slate-400 leading-snug">
-                  Alle Pos0, Pos1 en latente Pos2-genen zijn volledig actief.
+                <p className="text-[11px] text-[#A89E8B] leading-snug">
+                  Alle Pos0, Pos1 en latente Pos2-genen zijn volledig ontwaakt.
                 </p>
               </div>
             )}

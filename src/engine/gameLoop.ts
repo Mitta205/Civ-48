@@ -1,7 +1,23 @@
-import { BuildingClass } from '../dna/genomeTypes';
-import { BakedSpriteSet, bakeFactionSprites } from '../dna/spriteBaker';
+import { AgeTier, BuildingClass, CoreBase } from '../dna/genomeTypes';
+import {
+  BakedSpriteSet,
+  UnitAnimFrame,
+  UnitSpriteSheet,
+  bakeFactionSprites,
+  bakeUnitSheet,
+  facingToDir,
+  getUnitSheetRect,
+} from '../dna/spriteBaker';
+import {
+  DecalAndTerraformLayer,
+  TerraformBuildingSource,
+  bakeTerrain,
+  drawRichResourceNode,
+  drawRichResourceShadow,
+  drawWaterShimmers,
+} from '../render/terrainBaker';
 import { stepNpcUtilityAi } from '../ai/utilityAi';
-import { GameMap, ResourceNode, TILE_SIZE, TileType } from './mapGen';
+import { ResourceNode, TILE_SIZE } from './mapGen';
 import { stepUnitMovement } from './pathfinding';
 import { evaluateBuildingPlacement, stepEconomyAndBuild } from './economyAndBuild';
 import { isEnemyUnitVisibleToPlayer, stepCombatAndGenetics } from './combat';
@@ -52,159 +68,373 @@ const FIXED_DT = 0.05; // 20 TPS
 const MIN_ZOOM = 0.45;
 const MAX_ZOOM = 1.85;
 const PAN_SPEED_PX = 620;
+const OBLIQUE_Y = 0.6;
+const UNIT_CELL_SIZE = 96;
+const BUILDING_SPRITE_SIZE = 112;
+const UNIT_ANCHOR_X = 0.48;
+const UNIT_ANCHOR_Y = 0.61;
+const BUILDING_ANCHOR_X = 0.47;
+const BUILDING_ANCHOR_Y = 0.65;
 
-function bakeTerrainCanvas(map: GameMap): HTMLCanvasElement {
-  const canvas = document.createElement('canvas');
-  canvas.width = map.pixelWidth;
-  canvas.height = map.pixelHeight;
-  const ctx = canvas.getContext('2d')!;
-  const ts = map.tileSize;
+type BuildingEntity = GameWorldState['buildings'][number];
+type UnitEntity = GameWorldState['units'][number];
+type FactionEntity = GameWorldState['factions'][number];
 
-  for (let ty = 0; ty < map.height; ty++) {
-    for (let tx = 0; tx < map.width; tx++) {
-      const idx = ty * map.width + tx;
-      const type = map.tiles[idx] as TileType;
-      const v = map.variant[idx];
-      const px = tx * ts;
-      const py = ty * ts;
+type RenderQueueItem =
+  | { kind: 'resource'; groundY: number; x: number; res: ResourceNode }
+  | { kind: 'building'; groundY: number; x: number; building: BuildingEntity }
+  | { kind: 'unit'; groundY: number; x: number; unit: UnitEntity };
 
-      if (type === TileType.Water) {
-        const shallow =
-          (tx > 0 && map.tiles[idx - 1] !== TileType.Water) ||
-          (tx < map.width - 1 && map.tiles[idx + 1] !== TileType.Water) ||
-          (ty > 0 && map.tiles[idx - map.width] !== TileType.Water) ||
-          (ty < map.height - 1 && map.tiles[idx + map.width] !== TileType.Water);
-        ctx.fillStyle = shallow ? '#173752' : '#0E2439';
-        ctx.fillRect(px, py, ts, ts);
-        if (shallow) {
-          ctx.fillStyle = 'rgba(125, 211, 252, 0.14)';
-          ctx.fillRect(px + 2, py + 2, ts - 4, 3);
-        } else if (v > 180) {
-          ctx.fillStyle = 'rgba(56, 189, 248, 0.08)';
-          ctx.fillRect(px + 5, py + 14, 12, 2);
-        }
-      } else if (type === TileType.Rock) {
-        ctx.fillStyle = '#252C38';
-        ctx.fillRect(px, py, ts, ts);
-        // Faceted basalt ridge bevel
-        ctx.fillStyle = '#364152';
-        ctx.beginPath();
-        ctx.moveTo(px + 3, py + ts - 4);
-        ctx.lineTo(px + 6, py + 5);
-        ctx.lineTo(px + ts - 6, py + 4);
-        ctx.lineTo(px + ts - 3, py + ts - 5);
-        ctx.closePath();
-        ctx.fill();
-        ctx.fillStyle = '#171C26';
-        ctx.fillRect(px + 3, py + ts - 6, ts - 6, 4);
-      } else if (type === TileType.Dirt) {
-        const shade = (v % 16) - 8;
-        ctx.fillStyle = `rgb(${54 + shade}, ${50 + shade}, ${44 + shade})`;
-        ctx.fillRect(px, py, ts, ts);
-      } else if (type === TileType.ForestFloor) {
-        const shade = (v % 12) - 6;
-        ctx.fillStyle = `rgb(${25 + shade}, ${45 + shade}, ${34 + shade})`;
-        ctx.fillRect(px, py, ts, ts);
-      } else {
-        const shade = (v % 14) - 7;
-        ctx.fillStyle = `rgb(${33 + shade}, ${52 + shade}, ${39 + shade})`;
-        ctx.fillRect(px, py, ts, ts);
-        if (v > 215) {
-          ctx.fillStyle = 'rgba(74, 222, 128, 0.1)';
-          ctx.fillRect(px + (v % 18) + 4, py + ((v >> 2) % 18) + 4, 3, 5);
-        }
-      }
-
-      // Subtle tactical tile hairline
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.025)';
-      ctx.lineWidth = 1;
-      ctx.strokeRect(px + 0.5, py + 0.5, ts - 1, ts - 1);
-    }
-  }
-  return canvas;
+interface AmbientParticle {
+  kind: 'spark' | 'dust' | 'smoke' | 'energy';
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  age: number;
+  duration: number;
+  size: number;
+  color: string;
 }
 
-function drawResourceNode(ctx: CanvasRenderingContext2D, res: ResourceNode, timeSec: number) {
-  const { x, y, kind } = res;
-  if (kind === 'biomass') {
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
-    ctx.beginPath();
-    ctx.ellipse(x + 2, y + 6, 12, 8, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = '#14532D';
-    ctx.beginPath();
-    ctx.arc(x - 4, y + 1, 8.5, 0, Math.PI * 2);
-    ctx.arc(x + 5, y + 1, 8, 0, Math.PI * 2);
-    ctx.arc(x, y - 5, 9, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = '#22C55E';
-    ctx.beginPath();
-    ctx.arc(x - 2, y - 4, 5.5, 0, Math.PI * 2);
-    ctx.arc(x + 4, y - 2, 4.2, 0, Math.PI * 2);
-    ctx.fill();
-  } else if (kind === 'ore') {
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
-    ctx.beginPath();
-    ctx.ellipse(x + 1, y + 5, 11, 7, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = '#64748B';
-    ctx.beginPath();
-    ctx.moveTo(x - 10, y + 4);
-    ctx.lineTo(x - 6, y - 8);
-    ctx.lineTo(x + 5, y - 9);
-    ctx.lineTo(x + 11, y + 2);
-    ctx.lineTo(x + 2, y + 8);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.fillStyle = '#CBD5E1';
-    ctx.beginPath();
-    ctx.moveTo(x - 5, y - 6);
-    ctx.lineTo(x + 3, y - 7);
-    ctx.lineTo(x + 1, y + 1);
-    ctx.lineTo(x - 6, y);
-    ctx.closePath();
-    ctx.fill();
-  } else {
-    const pulse = 0.72 + Math.sin(timeSec * 3.2 + res.id) * 0.22;
-    const grad = ctx.createRadialGradient(x, y, 2, x, y, 16);
-    grad.addColorStop(0, `rgba(34, 211, 238, ${0.42 * pulse})`);
-    grad.addColorStop(1, 'rgba(34, 211, 238, 0)');
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.arc(x, y, 16, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = '#06B6D4';
-    ctx.beginPath();
-    ctx.moveTo(x, y - 12);
-    ctx.lineTo(x + 7, y + 2);
-    ctx.lineTo(x, y + 8);
-    ctx.lineTo(x - 7, y + 2);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.fillStyle = '#A5F3FC';
-    ctx.beginPath();
-    ctx.moveTo(x, y - 10);
-    ctx.lineTo(x + 3, y);
-    ctx.lineTo(x, y + 4);
-    ctx.lineTo(x - 3, y);
-    ctx.closePath();
-    ctx.fill();
-  }
+interface BuildingTrackSnapshot {
+  x: number;
+  y: number;
+  radius: number;
+  dominantBase: CoreBase;
+  isConstructed: boolean;
+  buildProgress: number;
 }
 
-function drawHealthBar(ctx: CanvasRenderingContext2D, x: number, y: number, width: number, ratio: number) {
+function getBuildingDrawSize(buildingClass: BuildingClass): number {
+  if (buildingClass === 'nexus' || buildingClass === 'fort') return 126;
+  if (buildingClass === 'house') return 92;
+  return 104;
+}
+
+function getUnitDrawSize(unitClass: UnitEntity['unitClass']): number {
+  if (unitClass === 'apex') return 68;
+  if (unitClass === 'worker') return 48;
+  if (unitClass === 'vanguard') return 58;
+  return 54;
+}
+
+function drawHealthBar(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  width: number,
+  ratio: number
+): void {
   const h = 4;
   const left = x - width / 2;
-  ctx.fillStyle = 'rgba(9, 12, 18, 0.85)';
+  ctx.fillStyle = 'rgba(9, 12, 18, 0.88)';
   ctx.fillRect(left - 1, y - 1, width + 2, h + 2);
   ctx.fillStyle = ratio > 0.55 ? '#22C55E' : ratio > 0.25 ? '#F59E0B' : '#EF4444';
   ctx.fillRect(left, y, Math.max(1, width * Math.max(0, Math.min(1, ratio))), h);
+}
+
+/**
+ * Draws the excavated ground pad and survey markers beneath an under-construction building
+ * (rendered on the ground pass before Y-sorted structures and units).
+ */
+function drawConstructionGroundPad(
+  ctx: CanvasRenderingContext2D,
+  b: BuildingEntity,
+  dominantBase: CoreBase
+): void {
+  const halfSpan = (b.footprint * TILE_SIZE) * 0.48;
+  const halfH = halfSpan * 0.68;
+  const isMetallic = dominantBase === 'F' || dominantBase === 'K' || dominantBase === 'O';
+
+  ctx.save();
+
+  // Fixed NW -> SE ambient drop shadow under foundation pit
+  ctx.fillStyle = 'rgba(10, 13, 18, 0.34)';
+  ctx.beginPath();
+  ctx.ellipse(b.x + 6, b.y + 5, halfSpan * 1.02, halfH * 1.02, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Compacted earth / gravel work pad
+  ctx.fillStyle = isMetallic ? 'rgba(54, 58, 66, 0.82)' : 'rgba(98, 84, 62, 0.82)';
+  ctx.beginPath();
+  ctx.ellipse(b.x, b.y + 1, halfSpan * 0.96, halfH * 0.94, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Subtle recessed foundation bevel frame
+  ctx.strokeStyle = isMetallic ? 'rgba(148, 163, 184, 0.45)' : 'rgba(196, 164, 114, 0.45)';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(b.x - halfSpan * 0.86, b.y + halfH * 0.12);
+  ctx.lineTo(b.x, b.y - halfH * 0.78);
+  ctx.lineTo(b.x + halfSpan * 0.86, b.y + halfH * 0.12);
+  ctx.lineTo(b.x, b.y + halfH * 0.92);
+  ctx.closePath();
+  ctx.stroke();
+
+  // Timber/steel material stack resting near front-left corner
+  const sx = b.x - halfSpan * 0.64;
+  const sy = b.y + halfH * 0.56;
+  ctx.fillStyle = isMetallic ? '#64748B' : '#926239';
+  ctx.fillRect(sx - 6, sy - 2, 12, 3);
+  ctx.fillStyle = isMetallic ? '#94A3B8' : '#B8804C';
+  ctx.fillRect(sx - 5, sy - 4.5, 10, 2.5);
+
+  ctx.restore();
+}
+
+/**
+ * Draws a true 2.5D wooden/metallic scaffolding construction that rises from bottom to top
+ * around the solid clipped building sprite, with cross-bracing, work planks, and crane jib.
+ */
+function drawBuildingScaffolding25D(
+  ctx: CanvasRenderingContext2D,
+  b: BuildingEntity,
+  buildingSprite: CanvasImageSource | null,
+  drawSize: number,
+  dominantBase: CoreBase,
+  teamColor: string,
+  timeSec: number
+): void {
+  const progress = Math.max(0.02, Math.min(1, b.buildProgress));
+  const isMetallic = dominantBase === 'F' || dominantBase === 'K' || dominantBase === 'O';
+
+  const halfW = (b.footprint * TILE_SIZE) * 0.42;
+  const halfD = halfW * 0.54;
+  const fullHeight = b.buildingClass === 'nexus' || b.buildingClass === 'fort' ? 54 : b.buildingClass === 'tower' ? 50 : 40;
+  const scaffoldH = fullHeight * Math.min(1, 0.28 + progress * 0.82);
+
+  // Fade outer scaffold cage smoothly in the final 10% as the building finishes
+  const cageAlpha = progress > 0.9 ? Math.max(0.15, (1 - progress) / 0.1) : 1;
+
+  // Material palette (timber + bronze joints OR riveted steel girders)
+  const poleBack = isMetallic ? '#475569' : '#6B4423';
+  const poleFront = isMetallic ? '#7C8BA1' : '#9A6334';
+  const poleRim = isMetallic ? '#CBD5E1' : '#D4A16A';
+  const braceColor = isMetallic ? '#334155' : '#57361B';
+  const plankTop = isMetallic ? '#64748B' : '#B6834D';
+  const plankEdge = isMetallic ? '#1E293B' : '#4A2D15';
+
+  // 4 corner posts in 2.5D diamond/oblique footprint (back-N, left-W, right-E, front-S)
+  const pBackL = { x: b.x - halfW * 0.84, y: b.y - halfD * 0.72 };
+  const pBackR = { x: b.x + halfW * 0.84, y: b.y - halfD * 0.72 };
+  const pFrontL = { x: b.x - halfW * 0.92, y: b.y + halfD * 0.78 };
+  const pFrontR = { x: b.x + halfW * 0.92, y: b.y + halfD * 0.78 };
+
+  const tierFracs = [0.33, 0.66, 0.98];
+
+  const drawVerticalPost = (px: number, py: number, h: number, mainCol: string, rimCol: string) => {
+    ctx.strokeStyle = mainCol;
+    ctx.lineWidth = 3.1;
+    ctx.beginPath();
+    ctx.moveTo(px, py);
+    ctx.lineTo(px, py - h);
+    ctx.stroke();
+
+    // NW sunlit bevel edge
+    ctx.strokeStyle = rimCol;
+    ctx.lineWidth = 0.95;
+    ctx.beginPath();
+    ctx.moveTo(px - 1, py);
+    ctx.lineTo(px - 1, py - h);
+    ctx.stroke();
+  };
+
+  const drawCrossBrace = (
+    ax: number,
+    ay: number,
+    bx: number,
+    by: number,
+    z0: number,
+    z1: number
+  ) => {
+    ctx.strokeStyle = braceColor;
+    ctx.lineWidth = 1.45;
+    ctx.beginPath();
+    ctx.moveTo(ax, ay - z0);
+    ctx.lineTo(bx, by - z1);
+    ctx.moveTo(bx, by - z0);
+    ctx.lineTo(ax, ay - z1);
+    ctx.stroke();
+  };
+
+  const drawPlankDeck = (
+    ax: number,
+    ay: number,
+    bx: number,
+    by: number,
+    z: number
+  ) => {
+    ctx.strokeStyle = plankEdge;
+    ctx.lineWidth = 4.2;
+    ctx.beginPath();
+    ctx.moveTo(ax, ay - z + 1);
+    ctx.lineTo(bx, by - z + 1);
+    ctx.stroke();
+
+    ctx.strokeStyle = plankTop;
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(ax, ay - z);
+    ctx.lineTo(bx, by - z);
+    ctx.stroke();
+  };
+
+  // --- PASS A: Back scaffold frame (behind the rising structure) ---
+  ctx.save();
+  ctx.globalAlpha = cageAlpha;
+  ctx.lineCap = 'round';
+
+  // Fixed SE scaffold shadow streaks
+  ctx.fillStyle = 'rgba(10, 13, 18, 0.22)';
+  ctx.beginPath();
+  ctx.moveTo(pBackR.x, pBackR.y);
+  ctx.lineTo(pBackR.x + scaffoldH * 0.45, pBackR.y + scaffoldH * 0.28);
+  ctx.lineTo(pFrontR.x + scaffoldH * 0.45, pFrontR.y + scaffoldH * 0.28);
+  ctx.lineTo(pFrontR.x, pFrontR.y);
+  ctx.closePath();
+  ctx.fill();
+
+  drawVerticalPost(pBackL.x, pBackL.y, scaffoldH, poleBack, poleRim);
+  drawVerticalPost(pBackR.x, pBackR.y, scaffoldH, poleBack, poleRim);
+
+  let prevZ = 0;
+  for (const tf of tierFracs) {
+    const z = fullHeight * tf;
+    if (z > scaffoldH + 2) break;
+    const clampedZ = Math.min(z, scaffoldH);
+    drawCrossBrace(pBackL.x, pBackL.y, pBackR.x, pBackR.y, prevZ, clampedZ);
+    drawPlankDeck(pBackL.x - 2, pBackL.y, pBackR.x + 2, pBackR.y, clampedZ);
+    prevZ = clampedZ;
+  }
+
+  // Side rear-to-front bracing
+  drawCrossBrace(pBackL.x, pBackL.y, pFrontL.x, pFrontL.y, 0, scaffoldH * 0.65);
+  drawCrossBrace(pBackR.x, pBackR.y, pFrontR.x, pFrontR.y, 0, scaffoldH * 0.65);
+  ctx.restore();
+
+  // --- PASS B: Solid 2.5D building rising from bottom to top via vertical clip ---
+  if (buildingSprite) {
+    const imgX = b.x - drawSize * BUILDING_ANCHOR_X;
+    const imgY = b.y - drawSize * BUILDING_ANCHOR_Y;
+    const plinthBottomY = b.y + drawSize * 0.27;
+    const spireTopY = b.y - drawSize * 0.62;
+    const revealFrac = 0.14 + 0.86 * progress;
+    const revealCutY = plinthBottomY - (plinthBottomY - spireTopY) * revealFrac;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(imgX - 6, revealCutY, drawSize + 12, plinthBottomY - revealCutY + 14);
+    ctx.clip();
+    ctx.drawImage(buildingSprite, imgX, imgY, drawSize, drawSize);
+    ctx.restore();
+
+    // Active construction lip / exposed masonry beam along the rising horizon
+    if (progress < 0.96) {
+      const deckW = halfW * (0.95 - progress * 0.28);
+      ctx.save();
+      ctx.strokeStyle = isMetallic ? 'rgba(226, 232, 240, 0.55)' : 'rgba(224, 188, 132, 0.55)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(b.x - deckW, revealCutY + 1);
+      ctx.lineTo(b.x + deckW, revealCutY + 1);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // --- PASS C: Front scaffold uprights, work decks, cross-bracing & hoist crane ---
+  ctx.save();
+  ctx.globalAlpha = cageAlpha;
+  ctx.lineCap = 'round';
+
+  drawVerticalPost(pFrontL.x, pFrontL.y, scaffoldH, poleFront, poleRim);
+  drawVerticalPost(pFrontR.x, pFrontR.y, scaffoldH, poleFront, poleRim);
+
+  prevZ = 0;
+  for (const tf of tierFracs) {
+    const z = fullHeight * tf;
+    if (z > scaffoldH + 2) break;
+    const clampedZ = Math.min(z, scaffoldH);
+    drawCrossBrace(pFrontL.x, pFrontL.y, pFrontR.x, pFrontR.y, prevZ, clampedZ);
+    drawPlankDeck(pFrontL.x - 3, pFrontL.y, pFrontR.x + 3, pFrontR.y, clampedZ);
+    // Side connector ledges
+    drawPlankDeck(pBackL.x, pBackL.y, pFrontL.x, pFrontL.y, clampedZ);
+    drawPlankDeck(pBackR.x, pBackR.y, pFrontR.x, pFrontR.y, clampedZ);
+    prevZ = clampedZ;
+  }
+
+  // Pivoting timber/iron hoist crane jib mounted atop the front-right scaffold pole
+  if (progress > 0.12 && progress < 0.95) {
+    const craneBaseX = pFrontR.x;
+    const craneBaseY = pFrontR.y - scaffoldH;
+    const sway = Math.sin(timeSec * 1.4 + b.x * 0.03) * 4;
+    const jibTipX = b.x + sway;
+    const jibTipY = craneBaseY - 11;
+    const hookDrop = 8 + Math.sin(timeSec * 2.1 + b.y * 0.02) * 3;
+
+    // Crane arm
+    ctx.strokeStyle = poleFront;
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.moveTo(craneBaseX, craneBaseY + 4);
+    ctx.lineTo(jibTipX, jibTipY);
+    ctx.stroke();
+
+    // Support stay wire
+    ctx.strokeStyle = 'rgba(203, 213, 225, 0.55)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(craneBaseX, craneBaseY - 6);
+    ctx.lineTo(jibTipX, jibTipY);
+    ctx.moveTo(jibTipX, jibTipY);
+    ctx.lineTo(jibTipX, jibTipY + hookDrop);
+    ctx.stroke();
+
+    // Hoisted block / team banner flag on crane post
+    ctx.fillStyle = isMetallic ? '#94A3B8' : '#C89B63';
+    ctx.fillRect(jibTipX - 3, jibTipY + hookDrop, 6, 4.5);
+
+    ctx.fillStyle = teamColor;
+    ctx.beginPath();
+    ctx.moveTo(craneBaseX, craneBaseY - 6);
+    ctx.lineTo(craneBaseX + 8, craneBaseY - 3.5);
+    ctx.lineTo(craneBaseX, craneBaseY - 1);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Generates deterministic jagged lightning polyline points between (x1, y1) and (x2, y2).
+ */
+function buildLightningPoints(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  seed: number
+): Array<{ x: number; y: number }> {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const len = Math.hypot(dx, dy) || 1;
+  const nx = -dy / len;
+  const ny = dx / len;
+  const segments = Math.max(4, Math.min(7, Math.round(len / 26)));
+  const pts: Array<{ x: number; y: number }> = [{ x: x1, y: y1 }];
+  for (let i = 1; i < segments; i++) {
+    const t = i / segments;
+    const envelope = Math.sin(t * Math.PI);
+    const jitter = Math.sin(seed * 13.7 + i * 7.9) * Math.min(13, len * 0.16) * envelope;
+    pts.push({
+      x: x1 + dx * t + nx * jitter,
+      y: y1 + dy * t + ny * jitter,
+    });
+  }
+  pts.push({ x: x2, y: y2 });
+  return pts;
 }
 
 export function startGameLoop(
@@ -216,22 +446,262 @@ export function startGameLoop(
   const ctx = canvas.getContext('2d')!;
   const minimapCtx = minimapCanvas ? minimapCanvas.getContext('2d') : null;
 
-  const terrainCanvas = bakeTerrainCanvas(state.map);
+  // 1. Organic 2.5D Terrain & Persistent Decal/DNA-Terraforming Layer
+  const terrainCanvas = bakeTerrain(state.map);
+  const decalLayer = new DecalAndTerraformLayer(state.map);
 
-  // Offscreen 80x80 fog layer stretched smoothly over the map
-  const fogCanvas = document.createElement('canvas');
-  fogCanvas.width = state.mapWidth;
-  fogCanvas.height = state.mapHeight;
-  const fogCtx = fogCanvas.getContext('2d')!;
-  const fogImage = fogCtx.createImageData(state.mapWidth, state.mapHeight);
-
-  // Pre-bake faction procedural sprites once
-  const spriteSets = new Map<string, BakedSpriteSet>();
+  // Fast faction lookup & Age-aware lazy sprite caches
+  const factionById = new Map<string, FactionEntity>();
   const factionGlow = new Map<string, string>();
+  const buildingSpritesByAge = new Map<string, BakedSpriteSet>();
+  const unitSheetsByAge = new Map<string, UnitSpriteSheet>();
+
+  const getFactionAge = (factionId: string): AgeTier =>
+    (state.factionRuntime[factionId]?.age ?? 1) as AgeTier;
+
+  const getFactionBuildingSprites = (faction: FactionEntity): BakedSpriteSet => {
+    const age = getFactionAge(faction.id);
+    const key = `${faction.id}|${age}`;
+    let baked = buildingSpritesByAge.get(key);
+    if (!baked) {
+      baked = bakeFactionSprites(faction.profile, faction.teamColor, BUILDING_SPRITE_SIZE, age);
+      buildingSpritesByAge.set(key, baked);
+    }
+    return baked;
+  };
+
+  const getFactionUnitSheet = (faction: FactionEntity): UnitSpriteSheet => {
+    const age = getFactionAge(faction.id);
+    const key = `${faction.id}|${age}`;
+    let sheet = unitSheetsByAge.get(key);
+    if (!sheet) {
+      sheet = bakeUnitSheet(faction.profile, faction.teamColor, age, UNIT_CELL_SIZE);
+      unitSheetsByAge.set(key, sheet);
+    }
+    return sheet;
+  };
+
   for (const faction of state.factions) {
-    spriteSets.set(faction.id, bakeFactionSprites(faction.profile, faction.teamColor, 96));
+    factionById.set(faction.id, faction);
     factionGlow.set(faction.id, faction.profile.morphology.glowColor || faction.teamColor);
+    // Pre-warm starting Age sprites so frame 1 is instant
+    getFactionBuildingSprites(faction);
+    getFactionUnitSheet(faction);
   }
+
+  // Track buildings for DNA terraforming, active construction detection & destroyed rubble decals
+  const trackedBuildings = new Map<number, BuildingTrackSnapshot>();
+  const activelyBuildingIds = new Set<number>();
+  const stampedEffectIds = new Set<number>();
+  const terraformScratch: TerraformBuildingSource[] = [];
+
+  const buildTerraformSources = (): TerraformBuildingSource[] => {
+    terraformScratch.length = 0;
+    for (let i = 0; i < state.buildings.length; i++) {
+      const b = state.buildings[i];
+      if (b.hp <= 0 || !b.isConstructed) continue;
+      const faction = factionById.get(b.factionId);
+      if (!faction) continue;
+      terraformScratch.push({
+        id: b.id,
+        x: b.x,
+        y: b.y,
+        dominantBase: faction.profile.dominantBase,
+        teamColor: faction.teamColor,
+        radiusTiles: b.buildingClass === 'nexus' ? 5.0 : b.buildingClass === 'fort' ? 4.8 : 4.2,
+        completed: true,
+      });
+    }
+    return terraformScratch;
+  };
+
+  // Seed initial subtle DNA terraforming around starting Nexuses at t=0
+  decalLayer.updateTerraforming(buildTerraformSources(), 2.4);
+  for (const b of state.buildings) {
+    const faction = factionById.get(b.factionId);
+    if (!faction) continue;
+    trackedBuildings.set(b.id, {
+      x: b.x,
+      y: b.y,
+      radius: b.radius,
+      dominantBase: faction.profile.dominantBase,
+      isConstructed: b.isConstructed,
+      buildProgress: b.buildProgress,
+    });
+  }
+
+  // 5. High-resolution smoothly filtered Fog of War shroud (zero 32px pixel blocks)
+  const fogScale = 2; // 160x160 supersampled + 3-pass separable Gaussian blur
+  const fogW = state.mapWidth * fogScale;
+  const fogH = state.mapHeight * fogScale;
+  const fogCanvas = document.createElement('canvas');
+  fogCanvas.width = fogW;
+  fogCanvas.height = fogH;
+  const fogCtx = fogCanvas.getContext('2d')!;
+  const fogImage = fogCtx.createImageData(fogW, fogH);
+
+  const fogTargetGrid = new Float32Array(state.mapWidth * state.mapHeight);
+  const fogSmoothGrid = new Float32Array(state.mapWidth * state.mapHeight);
+  const fogUpA = new Float32Array(fogW * fogH);
+  const fogUpB = new Float32Array(fogW * fogH);
+  // Subtle deterministic organic edge noise breaks any remaining axis-aligned grid feel
+  const fogEdgeNoise = new Float32Array(fogW * fogH);
+  for (let y = 0; y < fogH; y++) {
+    for (let x = 0; x < fogW; x++) {
+      let n = Math.imul(x, 374761393) + Math.imul(y, 668265263);
+      n = (n ^ (n >>> 13)) >>> 0;
+      n = Math.imul(n, 1274126177) >>> 0;
+      fogEdgeNoise[y * fogW + x] = (((n ^ (n >>> 16)) >>> 0) / 4294967296 - 0.5) * 0.045;
+    }
+  }
+
+  const readFogGridToTarget = () => {
+    const fog = state.fogGrid;
+    for (let i = 0; i < fog.length; i++) {
+      const v = fog[i];
+      fogTargetGrid[i] = v === FogState.Visible ? 0.0 : v === FogState.Explored ? 0.56 : 0.96;
+    }
+  };
+  readFogGridToTarget();
+  fogSmoothGrid.set(fogTargetGrid);
+  let fogVisualDirty = true;
+
+  const rebuildFilteredFogCanvas = () => {
+    const gw = state.mapWidth;
+    const gh = state.mapHeight;
+
+    // Bilinear upsample from 80x80 -> 160x160
+    for (let y = 0; y < fogH; y++) {
+      const gy = Math.max(0, Math.min(gh - 1.0001, (y + 0.5) / fogScale - 0.5));
+      const y0 = Math.floor(gy);
+      const y1 = Math.min(gh - 1, y0 + 1);
+      const ty = gy - y0;
+      const r0 = y0 * gw;
+      const r1 = y1 * gw;
+      const dstRow = y * fogW;
+
+      for (let x = 0; x < fogW; x++) {
+        const gx = Math.max(0, Math.min(gw - 1.0001, (x + 0.5) / fogScale - 0.5));
+        const x0 = Math.floor(gx);
+        const x1 = Math.min(gw - 1, x0 + 1);
+        const tx = gx - x0;
+        const a = fogSmoothGrid[r0 + x0] + (fogSmoothGrid[r0 + x1] - fogSmoothGrid[r0 + x0]) * tx;
+        const b = fogSmoothGrid[r1 + x0] + (fogSmoothGrid[r1 + x1] - fogSmoothGrid[r1 + x0]) * tx;
+        fogUpA[dstRow + x] = a + (b - a) * ty;
+      }
+    }
+
+    // 3 separable 5-tap Gaussian blur passes [1, 4, 6, 4, 1] / 16 -> silky cloud-like shroud edges
+    for (let pass = 0; pass < 3; pass++) {
+      // Horizontal
+      for (let y = 0; y < fogH; y++) {
+        const row = y * fogW;
+        for (let x = 0; x < fogW; x++) {
+          const xm2 = x > 1 ? x - 2 : 0;
+          const xm1 = x > 0 ? x - 1 : 0;
+          const xp1 = x < fogW - 1 ? x + 1 : fogW - 1;
+          const xp2 = x < fogW - 2 ? x + 2 : fogW - 1;
+          fogUpB[row + x] =
+            (fogUpA[row + xm2] +
+              fogUpA[row + xm1] * 4 +
+              fogUpA[row + x] * 6 +
+              fogUpA[row + xp1] * 4 +
+              fogUpA[row + xp2]) *
+            0.0625;
+        }
+      }
+      // Vertical
+      for (let y = 0; y < fogH; y++) {
+        const ym2 = (y > 1 ? y - 2 : 0) * fogW;
+        const ym1 = (y > 0 ? y - 1 : 0) * fogW;
+        const y0 = y * fogW;
+        const yp1 = (y < fogH - 1 ? y + 1 : fogH - 1) * fogW;
+        const yp2 = (y < fogH - 2 ? y + 2 : fogH - 1) * fogW;
+        for (let x = 0; x < fogW; x++) {
+          fogUpA[y0 + x] =
+            (fogUpB[ym2 + x] +
+              fogUpB[ym1 + x] * 4 +
+              fogUpB[y0 + x] * 6 +
+              fogUpB[yp1 + x] * 4 +
+              fogUpB[yp2 + x]) *
+            0.0625;
+        }
+      }
+    }
+
+    const data = fogImage.data;
+    for (let i = 0; i < fogUpA.length; i++) {
+      const p = i << 2;
+      const raw = fogUpA[i];
+      if (raw <= 0.012) {
+        data[p] = 0;
+        data[p + 1] = 0;
+        data[p + 2] = 0;
+        data[p + 3] = 0;
+        continue;
+      }
+      // Apply gentle mist grain only along transitional shroud edges
+      const edgeWeight = Math.sin(Math.min(1, raw) * Math.PI);
+      const density = Math.max(0, Math.min(1, raw + fogEdgeNoise[i] * edgeWeight));
+      // Deep atmospheric indigo-charcoal shroud (slightly cooler in explored mist, deeper in shroud)
+      const deepT = Math.max(0, Math.min(1, (density - 0.5) / 0.45));
+      data[p] = Math.round(9 - deepT * 4);
+      data[p + 1] = Math.round(14 - deepT * 6);
+      data[p + 2] = Math.round(23 - deepT * 9);
+      data[p + 3] = Math.round(density * 246);
+    }
+
+    fogCtx.putImageData(fogImage, 0, 0);
+    fogVisualDirty = false;
+  };
+
+  rebuildFilteredFogCanvas();
+
+  const syncFogTexture = (dt: number) => {
+    if (state.fogDirty) {
+      readFogGridToTarget();
+      state.fogDirty = false;
+      fogVisualDirty = true;
+    }
+
+    // Smoothly glide fog transitions so scout vision reveals effortlessly
+    const ease = Math.min(1, Math.max(0.08, dt * 11));
+    let maxDiff = 0;
+    for (let i = 0; i < fogSmoothGrid.length; i++) {
+      const diff = fogTargetGrid[i] - fogSmoothGrid[i];
+      const absDiff = Math.abs(diff);
+      if (absDiff > 0.002) {
+        fogSmoothGrid[i] += diff * ease;
+        if (absDiff > maxDiff) maxDiff = absDiff;
+      } else if (absDiff > 0) {
+        fogSmoothGrid[i] = fogTargetGrid[i];
+      }
+    }
+
+    if (fogVisualDirty || maxDiff > 0.003) {
+      rebuildFilteredFogCanvas();
+    }
+  };
+
+  // Visual-only ambient particles (welding sparks, construction dust, foundry smoke, energy motes)
+  const particles: AmbientParticle[] = [];
+  const MAX_PARTICLES = 220;
+  let particleEmitAccum = 0;
+  let particleRng = 0x5f3759df;
+  const nextRand = (): number => {
+    particleRng = (Math.imul(particleRng, 1664525) + 1013904223) >>> 0;
+    return particleRng / 4294967296;
+  };
+
+  const spawnParticle = (p: AmbientParticle) => {
+    if (particles.length >= MAX_PARTICLES) {
+      particles.shift();
+    }
+    particles.push(p);
+  };
+
+  // Pre-allocated Y-sorted render queue (avoids per-frame allocation)
+  const renderQueue: RenderQueueItem[] = [];
 
   const playerNexus = state.buildings.find((b) => b.factionId === state.playerFactionId);
   const camera: CameraState = {
@@ -253,34 +723,6 @@ export function startGameLoop(
     camera.y = Math.max(halfH, Math.min(state.map.pixelHeight - halfH, camera.y));
   };
 
-  const syncFogTexture = () => {
-    if (!state.fogDirty) return;
-    const data = fogImage.data;
-    const fog = state.fogGrid;
-    for (let i = 0; i < fog.length; i++) {
-      const p = i << 2;
-      const v = fog[i];
-      if (v === FogState.Visible) {
-        data[p] = 0;
-        data[p + 1] = 0;
-        data[p + 2] = 0;
-        data[p + 3] = 0;
-      } else if (v === FogState.Explored) {
-        data[p] = 8;
-        data[p + 1] = 12;
-        data[p + 2] = 20;
-        data[p + 3] = 148;
-      } else {
-        data[p] = 6;
-        data[p + 1] = 9;
-        data[p + 2] = 15;
-        data[p + 3] = 244;
-      }
-    }
-    fogCtx.putImageData(fogImage, 0, 0);
-    state.fogDirty = false;
-  };
-
   const stepSimulation = (dt: number) => {
     if (state.matchResult !== null) return;
 
@@ -298,6 +740,88 @@ export function startGameLoop(
     stepEconomyAndBuild(state, dt);
     stepCombatAndGenetics(state, dt);
 
+    // Sync DNA terraforming around completed buildings, detect active construction & destroyed rubble
+    activelyBuildingIds.clear();
+    const aliveIds = new Set<number>();
+    for (let i = 0; i < state.buildings.length; i++) {
+      const b = state.buildings[i];
+      if (b.hp <= 0) continue;
+      aliveIds.add(b.id);
+      const prev = trackedBuildings.get(b.id);
+      if (prev) {
+        if (!b.isConstructed && b.buildProgress > prev.buildProgress + 0.0001) {
+          activelyBuildingIds.add(b.id);
+        }
+        prev.isConstructed = b.isConstructed;
+        prev.buildProgress = b.buildProgress;
+      } else {
+        const faction = factionById.get(b.factionId);
+        if (faction) {
+          trackedBuildings.set(b.id, {
+            x: b.x,
+            y: b.y,
+            radius: b.radius,
+            dominantBase: faction.profile.dominantBase,
+            isConstructed: b.isConstructed,
+            buildProgress: b.buildProgress,
+          });
+        }
+      }
+    }
+
+    // Stamp permanent rubble craters where buildings were destroyed
+    for (const [id, snap] of trackedBuildings) {
+      if (!aliveIds.has(id)) {
+        if (snap.isConstructed) {
+          decalLayer.stampBuildingRubble(snap.x, snap.y, snap.radius * 0.92, snap.dominantBase, id);
+        } else {
+          decalLayer.stampScorch(snap.x, snap.y, snap.radius * 0.65, 0.55, id);
+        }
+        trackedBuildings.delete(id);
+      }
+    }
+
+    // Also mark construction sites where a worker is visibly working nearby
+    for (let i = 0; i < state.units.length; i++) {
+      const u = state.units[i];
+      if (u.hp <= 0 || u.unitClass !== 'worker' || u.order !== 'build' || u.workPulse <= 0.05) {
+        continue;
+      }
+      for (let j = 0; j < state.buildings.length; j++) {
+        const b = state.buildings[j];
+        if (b.hp <= 0 || b.isConstructed || b.factionId !== u.factionId) continue;
+        const d = Math.hypot(b.x - u.x, b.y - u.y);
+        if (d <= b.radius + 46) {
+          activelyBuildingIds.add(b.id);
+          break;
+        }
+      }
+    }
+
+    // Advance gradual DNA-Terraforming on the OffscreenCanvas decal layer
+    decalLayer.updateTerraforming(buildTerraformSources(), dt);
+
+    // Stamp craters for nova effects (and subtle scorch marks for heavy impacts)
+    const activeFxIds = new Set<number>();
+    for (let i = 0; i < state.combatEffects.length; i++) {
+      const fx = state.combatEffects[i];
+      activeFxIds.add(fx.id);
+      if (stampedEffectIds.has(fx.id)) continue;
+      if (fx.kind === 'nova') {
+        stampedEffectIds.add(fx.id);
+        const craterR = Math.max(16, Math.min(36, (fx.radius ?? 24) * 0.72));
+        decalLayer.stampCrater(fx.x, fx.y, craterR, fx.id);
+      } else if (fx.kind === 'impact' && (fx.radius ?? 0) >= 16) {
+        stampedEffectIds.add(fx.id);
+        decalLayer.stampScorch(fx.x, fx.y, (fx.radius ?? 16) * 0.55, 0.34, fx.id);
+      }
+    }
+    if (stampedEffectIds.size > 160) {
+      for (const id of stampedEffectIds) {
+        if (!activeFxIds.has(id)) stampedEffectIds.delete(id);
+      }
+    }
+
     // Update ground move order markers & minimap alerts
     for (let i = state.orderMarkers.length - 1; i >= 0; i--) {
       state.orderMarkers[i].age += dt;
@@ -313,13 +837,158 @@ export function startGameLoop(
     }
 
     if (checkMatchOutcome(state)) {
-      syncFogTexture();
+      syncFogTexture(1);
       onHudSnapshot(createHudSnapshot(state, camera.zoom));
       return;
     }
 
     if (state.tick % 2 === 0) {
       updateFogOfWar(state);
+    }
+  };
+
+  const updateAndEmitAmbientParticles = (
+    frameDt: number,
+    viewMinX: number,
+    viewMaxX: number,
+    viewMinY: number,
+    viewMaxY: number
+  ) => {
+    // Advance existing particles
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.age += frameDt;
+      if (p.age >= p.duration) {
+        particles.splice(i, 1);
+        continue;
+      }
+      p.x += p.vx * frameDt;
+      p.y += p.vy * frameDt;
+      if (p.kind === 'spark') {
+        p.vy += 120 * frameDt; // ballistic arc
+        p.vx *= Math.pow(0.25, frameDt);
+      } else if (p.kind === 'smoke' || p.kind === 'dust') {
+        p.vx += 4.5 * frameDt; // gentle NW -> SE breeze drift
+        p.size += frameDt * (p.kind === 'smoke' ? 5.2 : 6.0);
+      } else if (p.kind === 'energy') {
+        p.x += Math.sin(state.elapsedSeconds * 3.6 + p.y * 0.08) * 8 * frameDt;
+      }
+    }
+
+    // Emit fresh particles at ~16 Hz
+    particleEmitAccum += frameDt;
+    if (particleEmitAccum < 0.062) return;
+    particleEmitAccum = Math.min(0.12, particleEmitAccum - 0.062);
+
+    for (let i = 0; i < state.buildings.length; i++) {
+      const b = state.buildings[i];
+      if (b.hp <= 0) continue;
+      if (b.x < viewMinX || b.x > viewMaxX || b.y < viewMinY || b.y > viewMaxY) continue;
+      const fog = state.fogGrid[b.tileY * state.mapWidth + b.tileX];
+      if (b.factionId !== state.playerFactionId && fog !== FogState.Visible) continue;
+
+      if (!b.isConstructed) {
+        // Welding sparks & rising dust clouds while workers are actively constructing
+        if (!activelyBuildingIds.has(b.id)) continue;
+
+        const halfW = b.footprint * TILE_SIZE * 0.34;
+        const deckY = b.y - 6 - b.buildProgress * 30;
+
+        // Bright welding / hammer sparks
+        const sparkCount = nextRand() > 0.35 ? 2 : 1;
+        for (let s = 0; s < sparkCount; s++) {
+          const sx = b.x + (nextRand() - 0.5) * halfW * 1.6;
+          const sy = deckY + (nextRand() - 0.5) * 10;
+          const ang = -Math.PI * 0.15 - nextRand() * Math.PI * 0.7;
+          const spd = 28 + nextRand() * 48;
+          spawnParticle({
+            kind: 'spark',
+            x: sx,
+            y: sy,
+            vx: Math.cos(ang) * spd,
+            vy: Math.sin(ang) * spd - 14,
+            age: 0,
+            duration: 0.28 + nextRand() * 0.24,
+            size: 1.4 + nextRand() * 1.2,
+            color: nextRand() > 0.35 ? '#FDE047' : '#FB923C',
+          });
+        }
+
+        // Soft construction dust puffs near foundation
+        if (nextRand() > 0.45) {
+          spawnParticle({
+            kind: 'dust',
+            x: b.x + (nextRand() - 0.5) * halfW * 1.8,
+            y: b.y + (nextRand() - 0.2) * 10,
+            vx: (nextRand() - 0.5) * 14,
+            vy: -10 - nextRand() * 12,
+            age: 0,
+            duration: 0.65 + nextRand() * 0.45,
+            size: 3.2 + nextRand() * 2.8,
+            color: '198, 178, 146',
+          });
+        }
+      } else if (b.buildingClass === 'barracks') {
+        // Light ambient foundry smoke drifting from barracks chimney/hearth
+        if (nextRand() < 0.42) {
+          spawnParticle({
+            kind: 'smoke',
+            x: b.x - 7 + (nextRand() - 0.5) * 8,
+            y: b.y - 26 + (nextRand() - 0.5) * 4,
+            vx: 4 + (nextRand() - 0.3) * 6,
+            vy: -15 - nextRand() * 9,
+            age: 0,
+            duration: 1.35 + nextRand() * 0.75,
+            size: 3.4 + nextRand() * 2.4,
+            color: '148, 163, 184',
+          });
+        }
+      } else if (b.buildingClass === 'fort') {
+        // Subtle foundry smoke + luminous faction energy motes from completed Forts
+        if (nextRand() < 0.34) {
+          spawnParticle({
+            kind: 'smoke',
+            x: b.x - 14 + (nextRand() - 0.5) * 10,
+            y: b.y - 30 + (nextRand() - 0.5) * 4,
+            vx: 5 + (nextRand() - 0.3) * 6,
+            vy: -16 - nextRand() * 9,
+            age: 0,
+            duration: 1.45 + nextRand() * 0.75,
+            size: 3.8 + nextRand() * 2.6,
+            color: '132, 148, 168',
+          });
+        }
+        if (nextRand() < 0.48) {
+          const glow = factionGlow.get(b.factionId) ?? '#38BDF8';
+          spawnParticle({
+            kind: 'energy',
+            x: b.x + (nextRand() - 0.5) * 16,
+            y: b.y - 28 + (nextRand() - 0.5) * 8,
+            vx: (nextRand() - 0.5) * 5,
+            vy: -18 - nextRand() * 14,
+            age: 0,
+            duration: 1.0 + nextRand() * 0.65,
+            size: 1.7 + nextRand() * 1.4,
+            color: glow,
+          });
+        }
+      } else if (b.buildingClass === 'nexus') {
+        // Gentle DNA spire energy motes above completed Nexus
+        if (nextRand() < 0.32) {
+          const glow = factionGlow.get(b.factionId) ?? '#38BDF8';
+          spawnParticle({
+            kind: 'energy',
+            x: b.x + (nextRand() - 0.5) * 14,
+            y: b.y - 34 + (nextRand() - 0.5) * 6,
+            vx: (nextRand() - 0.5) * 4,
+            vy: -16 - nextRand() * 12,
+            age: 0,
+            duration: 1.1 + nextRand() * 0.6,
+            size: 1.6 + nextRand() * 1.3,
+            color: glow,
+          });
+        }
+      }
     }
   };
 
@@ -332,22 +1001,23 @@ export function startGameLoop(
 
     minimapCtx.clearRect(0, 0, mw, mh);
     minimapCtx.imageSmoothingEnabled = true;
-    minimapCtx.drawImage(terrainCanvas, 0, 0, mw, mh);
+    minimapCtx.drawImage(terrainCanvas as CanvasImageSource, 0, 0, mw, mh);
+    minimapCtx.drawImage(decalLayer.canvas as CanvasImageSource, 0, 0, mw, mh);
 
     // Draw explored resource nodes on minimap
     for (let i = 0; i < state.map.resources.length; i++) {
       const r = state.map.resources[i];
+      if (r.amount <= 0) continue;
       if (state.fogGrid[r.tileY * state.mapWidth + r.tileX] === FogState.Unexplored) continue;
       minimapCtx.fillStyle =
         r.kind === 'biomass' ? '#22C55E' : r.kind === 'ore' ? '#CBD5E1' : '#22D3EE';
       minimapCtx.fillRect(r.x * sx - 1.2, r.y * sy - 1.2, 2.4, 2.4);
     }
 
-    // Fog of War overlay on minimap
+    // Smooth Fog of War overlay on minimap
     minimapCtx.drawImage(fogCanvas, 0, 0, mw, mh);
 
     // Buildings (friend vs enemy)
-    const factionColor = new Map(state.factions.map((f) => [f.id, f.teamColor]));
     for (const b of state.buildings) {
       if (b.hp <= 0) continue;
       const fog = state.fogGrid[b.tileY * state.mapWidth + b.tileX];
@@ -358,7 +1028,7 @@ export function startGameLoop(
       const by = b.y * sy - sz / 2;
       minimapCtx.fillStyle = '#06090F';
       minimapCtx.fillRect(bx - 1, by - 1, sz + 2, sz + 2);
-      minimapCtx.fillStyle = factionColor.get(b.factionId) ?? '#FFFFFF';
+      minimapCtx.fillStyle = factionById.get(b.factionId)?.teamColor ?? '#FFFFFF';
       minimapCtx.fillRect(bx, by, sz, sz);
       if (b.factionId === state.playerFactionId && b.buildingClass === 'nexus') {
         minimapCtx.fillStyle = '#F8FAFC';
@@ -372,7 +1042,8 @@ export function startGameLoop(
       if (!isEnemyUnitVisibleToPlayer(state, u)) continue;
       const isFriendly = u.factionId === state.playerFactionId;
       const dot = u.unitClass === 'apex' ? 4 : 3;
-      minimapCtx.fillStyle = factionColor.get(u.factionId) ?? (isFriendly ? '#38BDF8' : '#F43F5E');
+      minimapCtx.fillStyle =
+        factionById.get(u.factionId)?.teamColor ?? (isFriendly ? '#38BDF8' : '#F43F5E');
       minimapCtx.fillRect(u.x * sx - dot / 2, u.y * sy - dot / 2, dot, dot);
     }
 
@@ -417,7 +1088,7 @@ export function startGameLoop(
       camera.y += panY * inv * speed;
     }
     clampCamera();
-    syncFogTexture();
+    syncFogTexture(frameDt);
 
     const dpr = window.devicePixelRatio || 1;
     const cssW = canvas.clientWidth;
@@ -438,44 +1109,38 @@ export function startGameLoop(
     ctx.scale(camera.zoom, camera.zoom);
     ctx.translate(-camera.x, -camera.y);
 
-    const viewMinX = camera.x - cssW / (2 * camera.zoom) - 64;
-    const viewMaxX = camera.x + cssW / (2 * camera.zoom) + 64;
-    const viewMinY = camera.y - cssH / (2 * camera.zoom) - 64;
-    const viewMaxY = camera.y + cssH / (2 * camera.zoom) + 64;
+    const viewMinX = camera.x - cssW / (2 * camera.zoom) - 96;
+    const viewMaxX = camera.x + cssW / (2 * camera.zoom) + 96;
+    const viewMinY = camera.y - cssH / (2 * camera.zoom) - 96;
+    const viewMaxY = camera.y + cssH / (2 * camera.zoom) + 140;
 
-    // 1. Static terrain layer (cropped blit)
+    // 1. Organic static terrain + animated water edges + persistent DNA-terraforming & craters
     const srcX = Math.max(0, Math.floor(viewMinX));
     const srcY = Math.max(0, Math.floor(viewMinY));
     const srcW = Math.min(state.map.pixelWidth - srcX, Math.ceil(viewMaxX - srcX));
     const srcH = Math.min(state.map.pixelHeight - srcY, Math.ceil(viewMaxY - srcY));
     if (srcW > 0 && srcH > 0) {
-      ctx.drawImage(terrainCanvas, srcX, srcY, srcW, srcH, srcX, srcY, srcW, srcH);
+      ctx.drawImage(
+        terrainCanvas as CanvasImageSource,
+        srcX,
+        srcY,
+        srcW,
+        srcH,
+        srcX,
+        srcY,
+        srcW,
+        srcH
+      );
+      drawWaterShimmers(ctx, state.map, state.elapsedSeconds, {
+        minX: viewMinX,
+        minY: viewMinY,
+        maxX: viewMaxX,
+        maxY: viewMaxY,
+      });
+      decalLayer.drawTo(ctx, srcX, srcY, srcW, srcH, srcX, srcY, srcW, srcH);
     }
 
-    // 2. Resource nodes (Biomass, Ore, Aether)
-    const resources = state.map.resources;
-    for (let i = 0; i < resources.length; i++) {
-      const res = resources[i];
-      if (res.x < viewMinX || res.x > viewMaxX || res.y < viewMinY || res.y > viewMaxY) continue;
-      if (state.fogGrid[res.tileY * state.mapWidth + res.tileX] === FogState.Unexplored) continue;
-      const ratio = res.maxAmount > 0 ? Math.max(0.1, res.amount / res.maxAmount) : 1;
-      const scale = 0.6 + 0.4 * ratio;
-      ctx.save();
-      ctx.translate(res.x, res.y);
-      ctx.scale(scale, scale);
-      ctx.translate(-res.x, -res.y);
-      drawResourceNode(ctx, res, state.elapsedSeconds);
-      ctx.restore();
-      if (res.amount < res.maxAmount) {
-        ctx.fillStyle = 'rgba(9, 12, 18, 0.78)';
-        ctx.fillRect(res.x - 11, res.y + 11, 22, 3);
-        ctx.fillStyle =
-          res.kind === 'biomass' ? '#22C55E' : res.kind === 'ore' ? '#CBD5E1' : '#22D3EE';
-        ctx.fillRect(res.x - 11, res.y + 11, Math.max(1, 22 * ratio), 3);
-      }
-    }
-
-    // 3. Ground order indicators (move / gather / build / rally)
+    // 2. Ground order indicators (projected to 2.5D oblique ellipses)
     for (const marker of state.orderMarkers) {
       const t = marker.age / marker.duration;
       const alpha = 1 - t;
@@ -495,7 +1160,7 @@ export function startGameLoop(
       ctx.strokeStyle = `rgba(${rgb}, ${alpha * 0.9})`;
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(marker.x, marker.y, outerR, 0, Math.PI * 2);
+      ctx.ellipse(marker.x, marker.y, outerR, outerR * OBLIQUE_Y, 0, 0, Math.PI * 2);
       ctx.stroke();
 
       ctx.strokeStyle = `rgba(${rgb}, ${alpha * 0.75})`;
@@ -503,16 +1168,19 @@ export function startGameLoop(
       for (let k = 0; k < 4; k++) {
         const a = (k * Math.PI) / 2 + Math.PI / 4;
         ctx.beginPath();
-        ctx.moveTo(marker.x + Math.cos(a) * (innerR + 7), marker.y + Math.sin(a) * (innerR + 7));
-        ctx.lineTo(marker.x + Math.cos(a) * innerR, marker.y + Math.sin(a) * innerR);
+        ctx.moveTo(
+          marker.x + Math.cos(a) * (innerR + 7),
+          marker.y + Math.sin(a) * (innerR + 7) * OBLIQUE_Y
+        );
+        ctx.lineTo(marker.x + Math.cos(a) * innerR, marker.y + Math.sin(a) * innerR * OBLIQUE_Y);
         ctx.stroke();
       }
       ctx.restore();
     }
 
-    // 4. Subtle path preview for selected moving units
+    // 3. Subtle path preview for selected moving units
     ctx.save();
-    ctx.strokeStyle = 'rgba(52, 211, 153, 0.32)';
+    ctx.strokeStyle = 'rgba(52, 211, 153, 0.34)';
     ctx.lineWidth = 1.4;
     ctx.setLineDash([5, 5]);
     for (const u of state.units) {
@@ -526,211 +1194,380 @@ export function startGameLoop(
     }
     ctx.restore();
 
-    // 5. Buildings (foundations, constructed structures, rally points & mutation pulses)
-    for (const b of state.buildings) {
+    // 4. Gather all visible 2.5D world entities into a single Y-sorted render queue
+    renderQueue.length = 0;
+
+    const resources = state.map.resources;
+    for (let i = 0; i < resources.length; i++) {
+      const res = resources[i];
+      if (res.amount <= 0) continue;
+      if (res.x < viewMinX || res.x > viewMaxX || res.y < viewMinY || res.y > viewMaxY) continue;
+      if (state.fogGrid[res.tileY * state.mapWidth + res.tileX] === FogState.Unexplored) continue;
+      renderQueue.push({ kind: 'resource', groundY: res.y, x: res.x, res });
+    }
+
+    for (let i = 0; i < state.buildings.length; i++) {
+      const b = state.buildings[i];
+      if (b.hp <= 0) continue;
       if (b.x < viewMinX || b.x > viewMaxX || b.y < viewMinY || b.y > viewMaxY) continue;
       const fog = state.fogGrid[b.tileY * state.mapWidth + b.tileX];
       if (b.factionId !== state.playerFactionId && fog === FogState.Unexplored) continue;
-
-      if (b.selected && b.rallyPoint) {
-        ctx.save();
-        ctx.strokeStyle = 'rgba(56, 189, 248, 0.65)';
-        ctx.lineWidth = 1.6;
-        ctx.setLineDash([6, 4]);
-        ctx.beginPath();
-        ctx.moveTo(b.x, b.y);
-        ctx.lineTo(b.rallyPoint.x, b.rallyPoint.y);
-        ctx.stroke();
-        ctx.setLineDash([]);
-        ctx.fillStyle = '#38BDF8';
-        ctx.beginPath();
-        ctx.moveTo(b.rallyPoint.x, b.rallyPoint.y - 7);
-        ctx.lineTo(b.rallyPoint.x + 6, b.rallyPoint.y);
-        ctx.lineTo(b.rallyPoint.x, b.rallyPoint.y + 7);
-        ctx.lineTo(b.rallyPoint.x - 6, b.rallyPoint.y);
-        ctx.closePath();
-        ctx.fill();
-        ctx.restore();
-      }
-
-      if (b.selected) {
-        ctx.strokeStyle = '#34D399';
-        ctx.lineWidth = 2.2;
-        ctx.beginPath();
-        ctx.ellipse(b.x, b.y + 4, b.radius + 9, (b.radius + 9) * 0.82, 0, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-
-      if (!b.isConstructed) {
-        const spanPx = b.footprint * TILE_SIZE;
-        ctx.save();
-        ctx.fillStyle = 'rgba(245, 158, 11, 0.12)';
-        ctx.strokeStyle = 'rgba(251, 191, 36, 0.72)';
-        ctx.lineWidth = 1.5;
-        ctx.setLineDash([5, 4]);
-        ctx.fillRect(b.x - spanPx / 2, b.y - spanPx / 2, spanPx, spanPx);
-        ctx.strokeRect(b.x - spanPx / 2 + 0.5, b.y - spanPx / 2 + 0.5, spanPx - 1, spanPx - 1);
-        ctx.restore();
-      }
-
-      const baked = spriteSets.get(b.factionId);
-      if (baked) {
-        const drawSize = b.buildingClass === 'nexus' || b.buildingClass === 'fort' ? 102 : 78;
-        ctx.save();
-        if (!b.isConstructed) {
-          ctx.globalAlpha = 0.28 + 0.72 * b.buildProgress;
-        }
-        ctx.drawImage(
-          baked.buildings[b.buildingClass] as CanvasImageSource,
-          b.x - drawSize / 2,
-          b.y - drawSize / 2,
-          drawSize,
-          drawSize
-        );
-        ctx.restore();
-      }
-
-      if (b.mutationPulse > 0) {
-        const p = 1 - b.mutationPulse;
-        ctx.save();
-        ctx.strokeStyle = factionGlow.get(b.factionId) ?? '#FBBF24';
-        ctx.globalAlpha = b.mutationPulse * 0.9;
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.arc(b.x, b.y, b.radius + p * 34, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.restore();
-      }
-
-      if (b.hitFlash > 0.05) {
-        ctx.save();
-        ctx.strokeStyle = '#FB7185';
-        ctx.globalAlpha = b.hitFlash * 0.75;
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.arc(b.x, b.y, b.radius + 3, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.restore();
-      }
-
-      if (!b.isConstructed) {
-        const barW = 54;
-        const left = b.x - barW / 2;
-        const top = b.y - b.radius - 13;
-        ctx.fillStyle = 'rgba(9, 12, 18, 0.9)';
-        ctx.fillRect(left - 1, top - 1, barW + 2, 6);
-        ctx.fillStyle = '#F59E0B';
-        ctx.fillRect(left, top, Math.max(1, barW * b.buildProgress), 4);
-      } else if (b.selected || b.hp < b.maxHp) {
-        drawHealthBar(ctx, b.x, b.y - b.radius - 12, 56, b.hp / b.maxHp);
-      }
+      renderQueue.push({ kind: 'building', groundY: b.y, x: b.x, building: b });
     }
 
-    // 6. Units (rotated smoothly along facing vector + stealth + melee swing + hit flash)
-    for (const u of state.units) {
+    for (let i = 0; i < state.units.length; i++) {
+      const u = state.units[i];
       if (u.hp <= 0) continue;
       if (u.x < viewMinX || u.x > viewMaxX || u.y < viewMinY || u.y > viewMaxY) continue;
-      if (!isEnemyUnitVisibleToPlayer(state, u)) {
-        continue;
-      }
+      if (!isEnemyUnitVisibleToPlayer(state, u)) continue;
+      renderQueue.push({ kind: 'unit', groundY: u.y, x: u.x, unit: u });
+    }
 
-      if (u.selected) {
-        ctx.strokeStyle = '#34D399';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.ellipse(u.x, u.y + 3, u.radius + 7, (u.radius + 7) * 0.78, 0, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-
-      if (u.stealthed) {
-        ctx.save();
-        ctx.strokeStyle = 'rgba(167, 139, 250, 0.55)';
-        ctx.lineWidth = 1.4;
-        ctx.setLineDash([4, 3]);
-        ctx.beginPath();
-        ctx.arc(u.x, u.y, u.radius + 5, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.restore();
-      }
-
-      const baked = spriteSets.get(u.factionId);
-      if (baked) {
-        const drawSize = u.unitClass === 'apex' ? 62 : u.unitClass === 'worker' ? 44 : 50;
-        const lunge = u.attackSwing > 0 ? Math.sin(u.attackSwing * Math.PI) * 5.5 : 0;
-        const drawX = u.x + Math.cos(u.facing) * lunge;
-        const drawY = u.y + Math.sin(u.facing) * lunge;
-        ctx.save();
-        if (u.stealthed) ctx.globalAlpha = 0.44;
-        ctx.translate(drawX, drawY);
-        ctx.rotate(u.facing);
-        ctx.drawImage(
-          baked.units[u.unitClass] as CanvasImageSource,
-          -drawSize / 2,
-          -drawSize / 2,
-          drawSize,
-          drawSize
-        );
-        ctx.restore();
-      }
-
-      if (u.hitFlash > 0.05) {
-        ctx.save();
-        ctx.strokeStyle = '#FB7185';
-        ctx.globalAlpha = u.hitFlash * 0.85;
-        ctx.lineWidth = 2.4;
-        ctx.beginPath();
-        ctx.arc(u.x, u.y, u.radius + 2, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.restore();
-      }
-
-      // Worker carry pack indicator
-      if (u.unitClass === 'worker' && u.carryAmount > 0 && u.carryKind) {
-        const packX = u.x + Math.cos(u.facing) * (u.radius * 0.75);
-        const packY = u.y + Math.sin(u.facing) * (u.radius * 0.75);
-        ctx.fillStyle =
-          u.carryKind === 'biomass' ? '#22C55E' : u.carryKind === 'ore' ? '#E2E8F0' : '#22D3EE';
-        ctx.strokeStyle = '#090C12';
-        ctx.lineWidth = 1.2;
-        ctx.beginPath();
-        ctx.arc(packX, packY, 4.2, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-      }
-
-      // Subtle active gather/build pulse
-      if (u.workPulse > 0.1) {
-        const sparkX = u.x + Math.cos(u.facing) * (u.radius + 5);
-        const sparkY = u.y + Math.sin(u.facing) * (u.radius + 5);
-        ctx.save();
-        ctx.strokeStyle = u.order === 'build' ? '#FBBF24' : '#34D399';
-        ctx.globalAlpha = u.workPulse * 0.75;
-        ctx.lineWidth = 1.6;
-        ctx.beginPath();
-        ctx.arc(sparkX, sparkY, 3 + (1 - u.workPulse) * 6, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.restore();
-      }
-
-      // DNA Age Evolution Mutation Pulse
-      if (u.mutationPulse > 0) {
-        const p = 1 - u.mutationPulse;
-        ctx.save();
-        ctx.strokeStyle = factionGlow.get(u.factionId) ?? '#FBBF24';
-        ctx.globalAlpha = u.mutationPulse * 0.92;
-        ctx.lineWidth = 2.4;
-        ctx.beginPath();
-        ctx.arc(u.x, u.y, u.radius + 2 + p * 22, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.restore();
-      }
-
-      if (u.selected || u.hp < u.maxHp) {
-        drawHealthBar(ctx, u.x, u.y - u.radius - 13, 30, u.hp / u.maxHp);
+    // 5. Ground-plane pass: resource shadows, construction pads, selection/stealth rings, rally lines
+    for (let i = 0; i < renderQueue.length; i++) {
+      const item = renderQueue[i];
+      if (item.kind === 'resource') {
+        drawRichResourceShadow(ctx, item.res);
+      } else if (item.kind === 'building') {
+        const b = item.building;
+        if (b.selected && b.rallyPoint) {
+          ctx.save();
+          ctx.strokeStyle = 'rgba(56, 189, 248, 0.65)';
+          ctx.lineWidth = 1.6;
+          ctx.setLineDash([6, 4]);
+          ctx.beginPath();
+          ctx.moveTo(b.x, b.y);
+          ctx.lineTo(b.rallyPoint.x, b.rallyPoint.y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = '#38BDF8';
+          ctx.beginPath();
+          ctx.moveTo(b.rallyPoint.x, b.rallyPoint.y - 7);
+          ctx.lineTo(b.rallyPoint.x + 6, b.rallyPoint.y);
+          ctx.lineTo(b.rallyPoint.x, b.rallyPoint.y + 7);
+          ctx.lineTo(b.rallyPoint.x - 6, b.rallyPoint.y);
+          ctx.closePath();
+          ctx.fill();
+          ctx.restore();
+        }
+        if (!b.isConstructed) {
+          const faction = factionById.get(b.factionId);
+          drawConstructionGroundPad(ctx, b, faction?.profile.dominantBase ?? 'F');
+        }
+        if (b.selected) {
+          ctx.save();
+          ctx.strokeStyle = '#34D399';
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.ellipse(
+            b.x,
+            b.y + 2,
+            b.radius + 10,
+            (b.radius + 10) * OBLIQUE_Y,
+            0,
+            0,
+            Math.PI * 2
+          );
+          ctx.stroke();
+          ctx.restore();
+        }
+      } else {
+        const u = item.unit;
+        if (u.selected) {
+          ctx.save();
+          ctx.strokeStyle = '#34D399';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.ellipse(u.x, u.y + 1, u.radius + 7, (u.radius + 7) * OBLIQUE_Y, 0, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+        if (u.stealthed) {
+          ctx.save();
+          ctx.strokeStyle = 'rgba(167, 139, 250, 0.58)';
+          ctx.lineWidth = 1.4;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.ellipse(u.x, u.y + 1, u.radius + 5, (u.radius + 5) * OBLIQUE_Y, 0, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
       }
     }
 
-    // 6b. Visible Combat Projectiles (ranged, tower, fort, ranged apex)
+    // 6. Y-Sorted 2.5D Object Pass (Painter's Algorithm: back-to-front by groundY)
+    renderQueue.sort((a, b) => a.groundY - b.groundY || a.x - b.x);
+
+    for (let i = 0; i < renderQueue.length; i++) {
+      const item = renderQueue[i];
+
+      if (item.kind === 'resource') {
+        const res = item.res;
+        drawRichResourceNode(ctx, res, state.elapsedSeconds, true);
+        if (res.amount < res.maxAmount) {
+          const ratio = Math.max(0.05, res.amount / Math.max(1, res.maxAmount));
+          ctx.fillStyle = 'rgba(9, 12, 18, 0.8)';
+          ctx.fillRect(res.x - 11, res.y + 9, 22, 3);
+          ctx.fillStyle =
+            res.kind === 'biomass' ? '#22C55E' : res.kind === 'ore' ? '#D49A4E' : '#22D3EE';
+          ctx.fillRect(res.x - 11, res.y + 9, Math.max(1, 22 * ratio), 3);
+        }
+      } else if (item.kind === 'building') {
+        const b = item.building;
+        const faction = factionById.get(b.factionId);
+        const drawSize = getBuildingDrawSize(b.buildingClass);
+        const baked = faction ? getFactionBuildingSprites(faction) : null;
+        const sprite = baked ? (baked.buildings[b.buildingClass] as CanvasImageSource) : null;
+
+        if (!b.isConstructed) {
+          drawBuildingScaffolding25D(
+            ctx,
+            b,
+            sprite,
+            drawSize,
+            faction?.profile.dominantBase ?? 'F',
+            faction?.teamColor ?? '#F59E0B',
+            state.elapsedSeconds
+          );
+        } else if (sprite) {
+          ctx.drawImage(
+            sprite,
+            b.x - drawSize * BUILDING_ANCHOR_X,
+            b.y - drawSize * BUILDING_ANCHOR_Y,
+            drawSize,
+            drawSize
+          );
+        }
+
+        if (b.mutationPulse > 0) {
+          const p = 1 - b.mutationPulse;
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.strokeStyle = factionGlow.get(b.factionId) ?? '#FBBF24';
+          ctx.globalAlpha = b.mutationPulse * 0.9;
+          ctx.lineWidth = 3.2;
+          ctx.beginPath();
+          ctx.ellipse(
+            b.x,
+            b.y,
+            b.radius + p * 36,
+            (b.radius + p * 36) * OBLIQUE_Y,
+            0,
+            0,
+            Math.PI * 2
+          );
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        if (b.hitFlash > 0.05) {
+          ctx.save();
+          ctx.strokeStyle = '#FB7185';
+          ctx.globalAlpha = b.hitFlash * 0.78;
+          ctx.lineWidth = 2.8;
+          ctx.beginPath();
+          ctx.ellipse(b.x, b.y, b.radius + 4, (b.radius + 4) * OBLIQUE_Y, 0, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+      } else {
+        const u = item.unit;
+        const faction = factionById.get(u.factionId);
+        const sheet = faction ? getFactionUnitSheet(faction) : null;
+
+        if (sheet && faction) {
+          const dir = facingToDir(u.facing);
+          const chassis = faction.profile.morphology.chassis;
+          let frame: UnitAnimFrame = 0;
+
+          if (u.attackSwing > 0.05 || u.workPulse > 0.15) {
+            frame = 3;
+          } else if (u.moving) {
+            const walkRate =
+              u.unitClass === 'flanker' ? 10.0 : u.unitClass === 'apex' ? 6.2 : 8.2;
+            const phase = Math.floor(state.elapsedSeconds * walkRate + u.id * 1.13);
+            if (chassis === 'tracked') {
+              // Continuous forward grouser tread cycle (0 -> 1 -> 2)
+              frame = (((phase % 3) + 3) % 3) as UnitAnimFrame;
+            } else {
+              // Articulated stride A -> neutral -> stride B -> neutral
+              const seq: readonly UnitAnimFrame[] = [1, 0, 2, 0];
+              frame = seq[((phase % 4) + 4) % 4];
+            }
+          }
+
+          const drawSize = getUnitDrawSize(u.unitClass);
+          const lunge =
+            u.attackSwing > 0 && u.unitClass !== 'ranged'
+              ? Math.sin(u.attackSwing * Math.PI) * 4.5
+              : 0;
+          const hoverBob =
+            chassis === 'hover' && !u.moving
+              ? Math.sin(state.elapsedSeconds * 3.1 + u.id * 0.9) * 1.3
+              : 0;
+          const drawX = u.x + Math.cos(u.facing) * lunge;
+          const drawY = u.y + Math.sin(u.facing) * lunge * OBLIQUE_Y + hoverBob;
+          const rect = getUnitSheetRect(dir, frame, sheet.cellSize);
+
+          ctx.save();
+          if (u.stealthed) ctx.globalAlpha = 0.44;
+          // No ctx.rotate(u.facing)! Pre-baked 8-directional 2.5D sprite with fixed NW->SE sun
+          ctx.drawImage(
+            sheet.sheets[u.unitClass] as CanvasImageSource,
+            rect.sx,
+            rect.sy,
+            rect.sw,
+            rect.sh,
+            drawX - drawSize * UNIT_ANCHOR_X,
+            drawY - drawSize * UNIT_ANCHOR_Y,
+            drawSize,
+            drawSize
+          );
+          ctx.restore();
+        }
+
+        if (u.hitFlash > 0.05) {
+          ctx.save();
+          ctx.strokeStyle = '#FB7185';
+          ctx.globalAlpha = u.hitFlash * 0.85;
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.ellipse(u.x, u.y, u.radius + 3, (u.radius + 3) * OBLIQUE_Y, 0, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Worker carry pack indicator (aligned in 2.5D oblique space)
+        if (u.unitClass === 'worker' && u.carryAmount > 0 && u.carryKind) {
+          const packX = u.x + Math.cos(u.facing) * (u.radius * 0.68);
+          const packY = u.y + Math.sin(u.facing) * (u.radius * 0.68) * OBLIQUE_Y - 6;
+          ctx.fillStyle =
+            u.carryKind === 'biomass'
+              ? '#22C55E'
+              : u.carryKind === 'ore'
+              ? '#F59E0B'
+              : '#22D3EE';
+          ctx.strokeStyle = '#090C12';
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.arc(packX, packY, 3.8, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+
+        // Active gather/build spark pulse
+        if (u.workPulse > 0.1) {
+          const sparkX = u.x + Math.cos(u.facing) * (u.radius + 5);
+          const sparkY = u.y + Math.sin(u.facing) * (u.radius + 5) * OBLIQUE_Y - 5;
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.strokeStyle = u.order === 'build' ? '#FBBF24' : '#34D399';
+          ctx.globalAlpha = u.workPulse * 0.8;
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.arc(sparkX, sparkY, 2.5 + (1 - u.workPulse) * 6, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // DNA Age Evolution Mutation Pulse
+        if (u.mutationPulse > 0) {
+          const p = 1 - u.mutationPulse;
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.strokeStyle = factionGlow.get(u.factionId) ?? '#FBBF24';
+          ctx.globalAlpha = u.mutationPulse * 0.92;
+          ctx.lineWidth = 2.4;
+          ctx.beginPath();
+          ctx.ellipse(
+            u.x,
+            u.y,
+            u.radius + 2 + p * 22,
+            (u.radius + 2 + p * 22) * OBLIQUE_Y,
+            0,
+            0,
+            Math.PI * 2
+          );
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+    }
+
+    // 6b. Ambient & Construction Particles (sparks, dust, barracks/fort smoke, energy motes)
+    updateAndEmitAmbientParticles(frameDt, viewMinX, viewMaxX, viewMinY, viewMaxY);
+    for (let i = 0; i < particles.length; i++) {
+      const p = particles[i];
+      const t = p.age / p.duration;
+      const fade = t < 0.18 ? t / 0.18 : 1 - (t - 0.18) / 0.82;
+      if (fade <= 0.01) continue;
+
+      ctx.save();
+      if (p.kind === 'smoke' || p.kind === 'dust') {
+        const baseAlpha = p.kind === 'smoke' ? 0.24 : 0.34;
+        ctx.fillStyle = `rgba(${p.color}, ${(fade * baseAlpha).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (p.kind === 'spark') {
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.strokeStyle = p.color;
+        ctx.globalAlpha = fade * 0.95;
+        ctx.lineWidth = p.size;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y);
+        ctx.lineTo(p.x - p.vx * 0.035, p.y - p.vy * 0.035);
+        ctx.stroke();
+
+        ctx.fillStyle = '#FFFFFF';
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size * 0.55, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        // Luminous floating energy mote
+        ctx.globalCompositeOperation = 'lighter';
+        const glowR = p.size * 3.1;
+        const grad = ctx.createRadialGradient(p.x, p.y, 0.2, p.x, p.y, glowR);
+        grad.addColorStop(0, '#FFFFFF');
+        grad.addColorStop(0.4, p.color);
+        grad.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.globalAlpha = fade * 0.72;
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, glowR, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // 6c. Crisp Health & Construction Bars (rendered cleanly above 2.5D silhouettes)
+    for (let i = 0; i < renderQueue.length; i++) {
+      const item = renderQueue[i];
+      if (item.kind === 'building') {
+        const b = item.building;
+        const drawSize = getBuildingDrawSize(b.buildingClass);
+        const barY = b.y - drawSize * 0.52;
+        if (!b.isConstructed) {
+          const barW = 54;
+          const left = b.x - barW / 2;
+          ctx.fillStyle = 'rgba(9, 12, 18, 0.9)';
+          ctx.fillRect(left - 1, barY - 1, barW + 2, 6);
+          ctx.fillStyle = '#F59E0B';
+          ctx.fillRect(left, barY, Math.max(1, barW * b.buildProgress), 4);
+        } else if (b.selected || b.hp < b.maxHp) {
+          drawHealthBar(ctx, b.x, barY, 56, b.hp / b.maxHp);
+        }
+      } else if (item.kind === 'unit') {
+        const u = item.unit;
+        if (u.selected || u.hp < u.maxHp) {
+          const drawSize = getUnitDrawSize(u.unitClass);
+          drawHealthBar(ctx, u.x, u.y - drawSize * 0.48, 30, u.hp / u.maxHp);
+        }
+      }
+    }
+
+    // 7. Combat Projectiles — sharp core + subtle additive glow (`lighter` blend)
     for (let i = 0; i < state.projectiles.length; i++) {
       const p = state.projectiles[i];
       if (p.x < viewMinX || p.x > viewMaxX || p.y < viewMinY || p.y > viewMaxY) continue;
@@ -747,64 +1584,194 @@ export function startGameLoop(
         continue;
       }
 
+      // Additive outer aura trail & tip halo
       ctx.save();
-      ctx.strokeStyle = p.color;
-      ctx.lineWidth = p.radius * 0.95;
+      ctx.globalCompositeOperation = 'lighter';
       ctx.lineCap = 'round';
-      ctx.globalAlpha = 0.72;
+      ctx.strokeStyle = p.color;
+      ctx.lineWidth = Math.max(3.2, p.radius * 2.5);
+      ctx.globalAlpha = 0.28;
       ctx.beginPath();
       ctx.moveTo(p.prevX, p.prevY);
       ctx.lineTo(p.x, p.y);
       ctx.stroke();
 
-      ctx.globalAlpha = 1;
-      ctx.fillStyle = '#F8FAFC';
+      const haloR = Math.max(6, p.radius * 3.1);
+      const grad = ctx.createRadialGradient(p.x, p.y, 0.5, p.x, p.y, haloR);
+      grad.addColorStop(0, p.color);
+      grad.addColorStop(0.5, p.color);
+      grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.globalAlpha = 0.46;
+      ctx.fillStyle = grad;
       ctx.beginPath();
-      ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, haloR, 0, Math.PI * 2);
       ctx.fill();
+      ctx.restore();
 
+      // Razor-sharp core bolt & white-hot head
+      ctx.save();
+      ctx.lineCap = 'round';
       ctx.strokeStyle = p.color;
-      ctx.lineWidth = 1.6;
+      ctx.lineWidth = Math.max(1.5, p.radius * 1.05);
+      ctx.globalAlpha = 0.92;
+      ctx.beginPath();
+      ctx.moveTo(p.prevX, p.prevY);
+      ctx.lineTo(p.x, p.y);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = Math.max(0.85, p.radius * 0.42);
+      ctx.globalAlpha = 0.85;
+      ctx.beginPath();
+      ctx.moveTo((p.prevX + p.x) * 0.5, (p.prevY + p.y) * 0.5);
+      ctx.lineTo(p.x, p.y);
+      ctx.stroke();
+
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, Math.max(1.4, p.radius * 0.85), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = p.color;
+      ctx.lineWidth = 1.25;
       ctx.stroke();
       ctx.restore();
     }
 
-    // 6c. Combat VFX (melee slashes, impacts, chain lightning, novas, scan rings, floating callouts)
+    // 7b. Combat VFX (chain lightning, novas, slashes, impacts, scan rings, floating callouts)
+    const flickerBucket = Math.floor(state.elapsedSeconds * 24);
     for (let i = 0; i < state.combatEffects.length; i++) {
       const fx = state.combatEffects[i];
       const t = Math.min(1, fx.age / fx.duration);
       const alpha = 1 - t;
       ctx.save();
+
       if (fx.kind === 'slash') {
         const ang = fx.angle ?? 0;
         const r = fx.radius ?? 16;
+        // Subtle additive outer sheen
+        ctx.globalCompositeOperation = 'lighter';
         ctx.strokeStyle = fx.color;
-        ctx.globalAlpha = alpha * 0.92;
-        ctx.lineWidth = 2.6;
+        ctx.globalAlpha = alpha * 0.45;
+        ctx.lineWidth = 5.4;
+        ctx.lineCap = 'round';
         ctx.beginPath();
         ctx.arc(fx.x, fx.y, r * (0.7 + t * 0.4), ang - 0.85, ang + 0.85);
+        ctx.stroke();
+
+        // Crisp bright inner blade edge
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.globalAlpha = alpha * 0.92;
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.arc(fx.x, fx.y, r * (0.7 + t * 0.4), ang - 0.72, ang + 0.72);
         ctx.stroke();
       } else if (fx.kind === 'impact' || fx.kind === 'nova' || fx.kind === 'scan') {
         const maxR = fx.radius ?? 14;
         const r = fx.kind === 'scan' ? 8 + t * maxR * 1.4 : 4 + t * maxR;
-        ctx.strokeStyle = fx.color;
-        ctx.globalAlpha = alpha * (fx.kind === 'nova' ? 0.9 : 0.82);
-        ctx.lineWidth = fx.kind === 'nova' ? 3 : 2;
-        if (fx.kind === 'scan') ctx.setLineDash([5, 3]);
-        ctx.beginPath();
-        ctx.arc(fx.x, fx.y, r, 0, Math.PI * 2);
-        ctx.stroke();
+
+        if (fx.kind === 'nova') {
+          // Additive shockwave glow + central flash burst
+          ctx.globalCompositeOperation = 'lighter';
+          if (t < 0.35) {
+            const flashAlpha = (1 - t / 0.35) * 0.65;
+            const flashGrad = ctx.createRadialGradient(fx.x, fx.y, 1, fx.x, fx.y, maxR * 0.85);
+            flashGrad.addColorStop(0, '#FFFFFF');
+            flashGrad.addColorStop(0.45, fx.color);
+            flashGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+            ctx.globalAlpha = flashAlpha;
+            ctx.fillStyle = flashGrad;
+            ctx.beginPath();
+            ctx.arc(fx.x, fx.y, maxR * 0.85, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.strokeStyle = fx.color;
+          ctx.globalAlpha = alpha * 0.45;
+          ctx.lineWidth = 7.0;
+          ctx.beginPath();
+          ctx.ellipse(fx.x, fx.y, r, r * OBLIQUE_Y, 0, 0, Math.PI * 2);
+          ctx.stroke();
+
+          ctx.strokeStyle = '#FFFFFF';
+          ctx.globalAlpha = alpha * 0.92;
+          ctx.lineWidth = 1.9;
+          ctx.beginPath();
+          ctx.ellipse(fx.x, fx.y, r, r * OBLIQUE_Y, 0, 0, Math.PI * 2);
+          ctx.stroke();
+        } else if (fx.kind === 'impact') {
+          ctx.globalCompositeOperation = 'lighter';
+          const burstR = Math.max(6, r * 1.35);
+          const grad = ctx.createRadialGradient(fx.x, fx.y, 0.5, fx.x, fx.y, burstR);
+          grad.addColorStop(0, '#FFFFFF');
+          grad.addColorStop(0.45, fx.color);
+          grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+          ctx.globalAlpha = alpha * 0.55;
+          ctx.fillStyle = grad;
+          ctx.beginPath();
+          ctx.arc(fx.x, fx.y, burstR, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.strokeStyle = fx.color;
+          ctx.globalAlpha = alpha * 0.85;
+          ctx.lineWidth = 1.8;
+          ctx.beginPath();
+          ctx.arc(fx.x, fx.y, r, 0, Math.PI * 2);
+          ctx.stroke();
+        } else {
+          ctx.strokeStyle = fx.color;
+          ctx.globalAlpha = alpha * 0.82;
+          ctx.lineWidth = 2;
+          ctx.setLineDash([5, 3]);
+          ctx.beginPath();
+          ctx.ellipse(fx.x, fx.y, r, r * OBLIQUE_Y, 0, 0, Math.PI * 2);
+          ctx.stroke();
+        }
       } else if (fx.kind === 'lightning' && fx.x2 !== undefined && fx.y2 !== undefined) {
+        const pts = buildLightningPoints(fx.x, fx.y, fx.x2, fx.y2, fx.id + flickerBucket * 0.37);
+
+        const traceBolt = () => {
+          ctx.beginPath();
+          ctx.moveTo(pts[0].x, pts[0].y);
+          for (let k = 1; k < pts.length; k++) {
+            ctx.lineTo(pts[k].x, pts[k].y);
+          }
+          ctx.stroke();
+        };
+
+        // Pass 1: Subtle additive electric glow (`lighter` blend)
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+
         ctx.strokeStyle = fx.color;
-        ctx.globalAlpha = alpha;
-        ctx.lineWidth = 2.4;
-        const midX = (fx.x + fx.x2) / 2 + (Math.sin(fx.id * 9.7) * 10);
-        const midY = (fx.y + fx.y2) / 2 + (Math.cos(fx.id * 7.3) * 10);
-        ctx.beginPath();
-        ctx.moveTo(fx.x, fx.y);
-        ctx.lineTo(midX, midY);
-        ctx.lineTo(fx.x2, fx.y2);
-        ctx.stroke();
+        ctx.globalAlpha = alpha * 0.28;
+        ctx.lineWidth = 8.0;
+        traceBolt();
+
+        ctx.globalAlpha = alpha * 0.58;
+        ctx.lineWidth = 3.8;
+        traceBolt();
+
+        // Additive endpoint arc flashes
+        for (const endPt of [pts[0], pts[pts.length - 1]]) {
+          const orb = ctx.createRadialGradient(endPt.x, endPt.y, 0.5, endPt.x, endPt.y, 9);
+          orb.addColorStop(0, '#FFFFFF');
+          orb.addColorStop(0.45, fx.color);
+          orb.addColorStop(1, 'rgba(0, 0, 0, 0)');
+          ctx.globalAlpha = alpha * 0.65;
+          ctx.fillStyle = orb;
+          ctx.beginPath();
+          ctx.arc(endPt.x, endPt.y, 9, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Pass 2: Razor-sharp incandescent white lightning core
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.globalAlpha = alpha * 0.96;
+        ctx.lineWidth = 1.45;
+        traceBolt();
       } else if (fx.kind === 'floatText' && fx.text) {
         ctx.globalAlpha = alpha;
         ctx.font = '700 11px ui-monospace, SFMono-Regular, Menlo, monospace';
@@ -815,14 +1782,20 @@ export function startGameLoop(
         ctx.fillStyle = fx.color;
         ctx.fillText(fx.text, fx.x, fx.y - t * 20);
       }
+
       ctx.restore();
     }
 
-    // 7. Smooth Fog of War shroud
+    // 8. Smooth High-Resolution Filtered Fog of War Shroud (zero pixel blocks)
+    ctx.save();
     ctx.imageSmoothingEnabled = true;
+    if ('imageSmoothingQuality' in ctx) {
+      ctx.imageSmoothingQuality = 'high';
+    }
     ctx.drawImage(fogCanvas, 0, 0, state.map.pixelWidth, state.map.pixelHeight);
+    ctx.restore();
 
-    // 7b. Building Placement Ghost Preview (green = valid, red = blocked)
+    // 8b. Building Placement Ghost Preview (Age-accurate 2.5D model, green = valid, red = blocked)
     if (placementCursor.buildingClass) {
       const check = evaluateBuildingPlacement(
         state,
@@ -831,7 +1804,7 @@ export function startGameLoop(
         placementCursor.worldX,
         placementCursor.worldY
       );
-      const fillTile = check.valid ? 'rgba(34, 197, 94, 0.34)' : 'rgba(239, 68, 68, 0.38)';
+      const fillTile = check.valid ? 'rgba(34, 197, 94, 0.32)' : 'rgba(239, 68, 68, 0.36)';
       const strokeTile = check.valid ? '#22C55E' : '#EF4444';
 
       ctx.save();
@@ -845,15 +1818,15 @@ export function startGameLoop(
         ctx.strokeRect(px + 0.75, py + 0.75, TILE_SIZE - 1.5, TILE_SIZE - 1.5);
       }
 
-      const baked = spriteSets.get(state.playerFactionId);
+      const playerFaction = factionById.get(state.playerFactionId);
+      const baked = playerFaction ? getFactionBuildingSprites(playerFaction) : null;
       if (baked) {
-        const drawSize =
-          check.buildingClass === 'nexus' || check.buildingClass === 'fort' ? 102 : 78;
-        ctx.globalAlpha = check.valid ? 0.74 : 0.45;
+        const drawSize = getBuildingDrawSize(check.buildingClass);
+        ctx.globalAlpha = check.valid ? 0.78 : 0.46;
         ctx.drawImage(
           baked.buildings[check.buildingClass] as CanvasImageSource,
-          check.worldX - drawSize / 2,
-          check.worldY - drawSize / 2,
+          check.worldX - drawSize * BUILDING_ANCHOR_X,
+          check.worldY - drawSize * BUILDING_ANCHOR_Y,
           drawSize,
           drawSize
         );
@@ -881,7 +1854,7 @@ export function startGameLoop(
 
     ctx.restore(); // exit world space
 
-    // 8. Screen-space drag selection box
+    // 9. Screen-space drag selection box
     if (dragBox.active) {
       const bx = Math.min(dragBox.startX, dragBox.currX);
       const by = Math.min(dragBox.startY, dragBox.currY);
