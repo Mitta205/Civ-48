@@ -1,0 +1,43 @@
+name: Controles
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Controleer de schone checkout
+        run: |
+          if ((Test-Path -LiteralPath 'BOUWPLAN.md') -or (Test-Path -LiteralPath '.civ48-local')) {
+            throw 'De checkout bevat lokale bouwplanbestanden.'
+          }
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26.14.0'
+
+      - name: Installeer dependencies
+        run: npm.cmd ci
+
+      - name: Typecheck
+        run: npm.cmd run lint
+
+      - name: Unit- en integratietests
+        run: npm.cmd test
+
+      - name: Productiebuild
+        run: npm.cmd run build
+
+      - name: Installeer Chromium
+        run: npx.cmd --no-install playwright install --only-shell chromium
+
+      - name: Browsercontrole
+        run: npm.cmd run test:e2e

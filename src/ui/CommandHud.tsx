@@ -320,7 +320,7 @@ export function CommandHud({
         {/* Row 1: Identity & Era | Right: Time Controls (0x/1x/2x/4x) + Actions */}
         <div className="flex h-10 items-center justify-between gap-3 px-3.5 border-b border-slate-800/80">
           {/* Zone 1: Heraldic Crest, Faction Name & Current Era */}
-          <div className="pointer-events-auto flex items-center gap-2 min-w-0 shrink-0">
+          <div className="pointer-events-auto flex items-center gap-2 min-w-0">
             <HeraldicCrest
               profile={playerParticipant.profile}
               teamColor={playerParticipant.teamColor}
