@@ -51,6 +51,7 @@ export const TRAINABLE_UNITS_BY_BUILDING: Record<BuildingClass, readonly UnitCla
   fort: ['apex'],
   house: [],
   road: [],
+  monument: [],
   farm: [],
   lumberCamp: [],
   quarryMine: [],
@@ -62,7 +63,8 @@ export const TRAINABLE_UNITS_BY_BUILDING: Record<BuildingClass, readonly UnitCla
   tower: [],
 };
 
-export const BUILDING_FOOTPRINT: Record<BuildingClass, 1 | 2 | 3> = {
+export const BUILDING_FOOTPRINT: Record<BuildingClass, 1 | 2 | 3 | 4> = {
+  monument: 4,
   nexus: 3,
   fort: 3,
   market: 3,
@@ -80,6 +82,7 @@ export const BUILDING_FOOTPRINT: Record<BuildingClass, 1 | 2 | 3> = {
 };
 
 export const BUILDING_RADIUS: Record<BuildingClass, number> = {
+  monument: 50,
   nexus: 36,
   fort: 36,
   market: 34,
@@ -160,7 +163,7 @@ export interface PlacementEvaluation {
   buildingClass: BuildingClass;
   tileX: number;
   tileY: number;
-  footprint: 1 | 2 | 3;
+  footprint: 1 | 2 | 3 | 4;
   tiles: Array<{ tx: number; ty: number }>;
   worldX: number;
   worldY: number;
@@ -168,6 +171,9 @@ export interface PlacementEvaluation {
 }
 
 export function getBuildingUnlockAge(bp: BuildingBlueprint): AgeTier {
+  if (bp.buildingClass === 'monument') {
+    return 5;
+  }
   if (bp.buildingClass === 'fort' || bp.buildingClass === 'foundry') {
     return Math.max(3, bp.unlockAge) as AgeTier;
   }
@@ -273,11 +279,17 @@ export function recalculatePopulation(state: GameWorldState, factionId: string):
 function getFootprintTiles(
   tileX: number,
   tileY: number,
-  footprint: 1 | 2 | 3
+  footprint: 1 | 2 | 3 | 4
 ): Array<{ tx: number; ty: number }> {
   const tiles: Array<{ tx: number; ty: number }> = [];
   if (footprint === 1) {
     tiles.push({ tx: tileX, ty: tileY });
+  } else if (footprint === 4) {
+    for (let dy = -1; dy <= 2; dy++) {
+      for (let dx = -1; dx <= 2; dx++) {
+        tiles.push({ tx: tileX + dx, ty: tileY + dy });
+      }
+    }
   } else if (footprint === 3) {
     for (let dy = -1; dy <= 1; dy++) {
       for (let dx = -1; dx <= 1; dx++) {
@@ -305,20 +317,18 @@ export function evaluateBuildingPlacement(
   const runtime = state.factionRuntime[factionId];
   const footprint = BUILDING_FOOTPRINT[buildingClass];
   const radius = BUILDING_RADIUS[buildingClass];
+  const isEvenFootprint = footprint === 2 || footprint === 4;
 
-  const tileX =
-    footprint === 2
-      ? Math.floor(worldX / TILE_SIZE - 0.5)
-      : Math.floor(worldX / TILE_SIZE);
-  const tileY =
-    footprint === 2
-      ? Math.floor(worldY / TILE_SIZE - 0.5)
-      : Math.floor(worldY / TILE_SIZE);
+  const tileX = isEvenFootprint
+    ? Math.floor(worldX / TILE_SIZE - 0.5)
+    : Math.floor(worldX / TILE_SIZE);
+  const tileY = isEvenFootprint
+    ? Math.floor(worldY / TILE_SIZE - 0.5)
+    : Math.floor(worldY / TILE_SIZE);
 
-  const center =
-    footprint === 2
-      ? { x: (tileX + 1) * TILE_SIZE, y: (tileY + 1) * TILE_SIZE }
-      : tileToWorldCenter(tileX, tileY, TILE_SIZE);
+  const center = isEvenFootprint
+    ? { x: (tileX + 1) * TILE_SIZE, y: (tileY + 1) * TILE_SIZE }
+    : tileToWorldCenter(tileX, tileY, TILE_SIZE);
 
   const tiles = getFootprintTiles(tileX, tileY, footprint);
 
@@ -341,6 +351,12 @@ export function evaluateBuildingPlacement(
   const unlockAge = getBuildingUnlockAge(bp);
   if (runtime.age < unlockAge) {
     return fail(`Vereist Tijdperk ${unlockAge}`);
+  }
+  if (
+    buildingClass === 'monument' &&
+    state.buildings.some((b) => b.factionId === factionId && b.buildingClass === 'monument' && b.hp > 0)
+  ) {
+    return fail('Al 1 DNA-Wereldwonder aanwezig');
   }
 
   for (const t of tiles) {
@@ -1618,9 +1634,39 @@ export function stepEconomyAndBuild(state: GameWorldState, dt: number): void {
           building.isConstructed = true;
           building.buildProgress = 1;
           building.hp = building.maxHp;
-          building.mutationPulse = 0.65;
+          building.mutationPulse = building.buildingClass === 'monument' ? 1.4 : 0.65;
           if (building.buildingClass === 'house') {
             building.name = houseTierLabel(building.houseTier);
+          } else if (building.buildingClass === 'monument') {
+            const glowCol = faction.profile.morphology.glowColor || '#E5B869';
+            state.combatEffects.push({
+              id: state.nextEffectId++,
+              kind: 'nova',
+              x: building.x,
+              y: building.y,
+              color: glowCol,
+              radius: 96,
+              age: 0,
+              duration: 1.4,
+            });
+            state.combatEffects.push({
+              id: state.nextEffectId++,
+              kind: 'floatText',
+              x: building.x,
+              y: building.y - 44,
+              color: '#FDE047',
+              text: `${building.name} Voltooid!`,
+              age: 0,
+              duration: 2.5,
+            });
+            if (building.factionId === state.playerFactionId) {
+              state.mutationToast = {
+                age: 5,
+                title: `DNA-Wereldwonder Voltooid · ${building.name}`,
+                detail: 'Het genetische meesterwerk van jouw volk straalt over de hele wereld!',
+                remaining: 6.0,
+              };
+            }
           }
           building.efficiency = computeBuildingEfficiency(state, building);
           const bStats = state.factionStats[building.factionId];

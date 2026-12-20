@@ -1,8 +1,21 @@
 import { useMemo, useState } from 'react';
-import { ArrowLeft, Check, Copy, Dna, RotateCcw, ShieldAlert, Trophy } from 'lucide-react';
+import {
+  ArrowLeft,
+  Check,
+  Coins,
+  Copy,
+  Dna,
+  Handshake,
+  Infinity as InfinityIcon,
+  Landmark,
+  RotateCcw,
+  ShieldAlert,
+  Swords,
+  Trophy,
+} from 'lucide-react';
 import { AGE_ROMAN, GeneSymbol, MatchParticipant } from '../dna/genomeTypes';
 import { bakeFactionSprites } from '../dna/spriteBaker';
-import { HudFactionSummary, MatchResult } from '../engine/gameState';
+import { HudFactionSummary, MatchResult, VictoryRouteId } from '../engine/gameState';
 import { classifyFactionArchetype } from '../ai/utilityAi';
 import { SpriteCanvas } from './DnaInspector';
 
@@ -19,6 +32,46 @@ const GENE_COLOR: Record<GeneSymbol, string> = {
   N: 'text-violet-300',
   '!': 'text-orange-400 font-bold',
   '?': 'text-fuchsia-300 font-bold',
+};
+
+const VICTORY_META: Record<
+  VictoryRouteId,
+  {
+    title: string;
+    subtitle: string;
+    badge: string;
+    accentClass: string;
+    iconBoxClass: string;
+  }
+> = {
+  wonder: {
+    title: 'Architecturaal Wonder',
+    subtitle: 'Je Tijdperk V DNA-Wereldwonder staat voltooid als tijdloos monument van jouw beschaving.',
+    badge: 'Tijdperk V DNA-Monument',
+    accentClass: 'text-[#F5D692]',
+    iconBoxClass: 'border-[#E5B869]/55 bg-[#E5B869]/15 text-[#F5D692]',
+  },
+  economic: {
+    title: 'Economische Hegemonie',
+    subtitle: 'Met welvarende burgers, een overvolle schatkist en dominante handelsomzet beheers je de wereldmarkt.',
+    badge: 'Wereldmarkt & Welvaart',
+    accentClass: 'text-amber-300',
+    iconBoxClass: 'border-amber-400/55 bg-amber-500/15 text-amber-300',
+  },
+  diplomatic: {
+    title: 'Diplomatieke Harmonie',
+    subtitle: 'Alle overlevende volkeren zijn verenigd in een duurzaam Bondgenootschap en Wetenschapsverdrag.',
+    badge: 'Alliantie & Kennisdeling',
+    accentClass: 'text-sky-300',
+    iconBoxClass: 'border-sky-400/55 bg-sky-500/15 text-sky-300',
+  },
+  military: {
+    title: 'Militaire Verovering',
+    subtitle: 'De vitale centra van alle vijandelijke rivalen zijn onderworpen op het slagveld.',
+    badge: 'Strategische Dominantie',
+    accentClass: 'text-emerald-300',
+    iconBoxClass: 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300',
+  },
 };
 
 function formatClock(totalSeconds: number): string {
@@ -53,11 +106,11 @@ async function copyTextReliable(text: string): Promise<boolean> {
   }
 }
 
-function FactionSpriteBadge({ participant }: { participant: MatchParticipant }) {
-  const sprite = useMemo(
-    () => bakeFactionSprites(participant.profile, participant.teamColor, 96).units.apex,
-    [participant.profile, participant.teamColor]
-  );
+function FactionSpriteBadge({ participant, showMonument }: { participant: MatchParticipant; showMonument: boolean }) {
+  const sprite = useMemo(() => {
+    const baked = bakeFactionSprites(participant.profile, participant.teamColor, 96, 5);
+    return showMonument ? baked.buildings.monument : baked.units.apex;
+  }, [participant.profile, participant.teamColor, showMonument]);
   return (
     <SpriteCanvas
       surface={sprite}
@@ -69,9 +122,11 @@ function FactionSpriteBadge({ participant }: { participant: MatchParticipant }) 
 
 export interface MatchSummaryModalProps {
   result: Exclude<MatchResult, null>;
+  victoryRoute: VictoryRouteId | null;
   durationSeconds: number;
   participants: MatchParticipant[];
   factionSummaries: Record<string, HudFactionSummary>;
+  onContinueEndless: () => void;
   onPlayAgain: () => void;
   onExitToLab: () => void;
   onLoadDnaForNextMatch: (dna: string) => void;
@@ -79,15 +134,27 @@ export interface MatchSummaryModalProps {
 
 export function MatchSummaryModal({
   result,
+  victoryRoute,
   durationSeconds,
   participants,
   factionSummaries,
+  onContinueEndless,
   onPlayAgain,
   onExitToLab,
   onLoadDnaForNextMatch,
 }: MatchSummaryModalProps) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const isVictory = result === 'victory';
+  const vMeta = isVictory && victoryRoute ? VICTORY_META[victoryRoute] : null;
+
+  const renderOutcomeIcon = () => {
+    if (!isVictory) return <ShieldAlert className="h-6 w-6" />;
+    if (victoryRoute === 'wonder') return <Landmark className="h-6 w-6" />;
+    if (victoryRoute === 'economic') return <Coins className="h-6 w-6" />;
+    if (victoryRoute === 'diplomatic') return <Handshake className="h-6 w-6" />;
+    if (victoryRoute === 'military') return <Swords className="h-6 w-6" />;
+    return <Trophy className="h-6 w-6" />;
+  };
 
   const handleCopy = async (id: string, dna: string) => {
     const ok = await copyTextReliable(dna);
@@ -119,26 +186,35 @@ export function MatchSummaryModal({
           <div className="flex items-center gap-4 min-w-0">
             <div
               className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-md border ${
-                isVictory
+                vMeta
+                  ? vMeta.iconBoxClass
+                  : isVictory
                   ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
                   : 'border-rose-500/40 bg-rose-500/15 text-rose-300'
               }`}
             >
-              {isVictory ? <Trophy className="h-6 w-6" /> : <ShieldAlert className="h-6 w-6" />}
+              {renderOutcomeIcon()}
             </div>
             <div className="min-w-0">
-              <h1
-                id="match-summary-title"
-                className={`font-display text-2xl font-bold tracking-wide ${
-                  isVictory ? 'text-emerald-300' : 'text-rose-300'
-                }`}
-              >
-                {isVictory ? 'Overwinning' : 'Nederlaag'}
-              </h1>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h1
+                  id="match-summary-title"
+                  className={`font-display text-2xl font-bold tracking-wide ${
+                    vMeta ? vMeta.accentClass : isVictory ? 'text-emerald-300' : 'text-rose-300'
+                  }`}
+                >
+                  {isVictory ? `Overwinning · ${vMeta?.title ?? 'Zege'}` : 'Nederlaag'}
+                </h1>
+                {vMeta && (
+                  <span className="border border-[#E5B869]/45 bg-[#E5B869]/10 px-2 py-0.5 font-mono text-[11px] font-semibold text-[#F5D692]">
+                    {vMeta.badge}
+                  </span>
+                )}
+              </div>
               <p className="text-sm text-slate-300 mt-0.5">
                 {isVictory
-                  ? 'Alle vijandelijke Nexus- en productiegebouwen zijn vernietigd.'
-                  : 'Al je Nexus- en productiegebouwen zijn verloren gegaan.'}{' '}
+                  ? vMeta?.subtitle ?? 'Je beschaving heeft gezegevierd.'
+                  : 'Al je Stadhuis- en vitale productiegebouwen zijn verloren gegaan.'}{' '}
                 <span className="font-mono tabular-nums text-slate-400">
                   · Duur {formatClock(durationSeconds)}
                 </span>
@@ -146,7 +222,17 @@ export function MatchSummaryModal({
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            {isVictory && (
+              <button
+                type="button"
+                onClick={onContinueEndless}
+                className="inline-flex items-center gap-2 rounded border border-emerald-400/70 bg-emerald-500/20 px-4 py-2 text-xs font-semibold text-emerald-100 hover:bg-emerald-500/30 transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <InfinityIcon className="h-4 w-4 text-emerald-300" />
+                Vrij Doorspelen (Endless Citybuilder)
+              </button>
+            )}
             <button
               type="button"
               onClick={onPlayAgain}
@@ -173,7 +259,7 @@ export function MatchSummaryModal({
               Volledig CIV-48 Genoom-Overzicht (Alle Volkeren Onthuld)
             </h2>
             <span className="text-xs text-slate-400">
-              Kopieer een favoriete DNA-string of laad deze direct in het DNA-Lab voor je volgende potje.
+              Kopieer een favoriete DNA-string of laad deze direct in het DNA-Lab voor je volgende sessie.
             </span>
           </div>
 
@@ -192,7 +278,7 @@ export function MatchSummaryModal({
                   {/* Faction Identity */}
                   <div className="space-y-3">
                     <div className="flex items-start gap-3">
-                      <FactionSpriteBadge participant={p} />
+                      <FactionSpriteBadge participant={p} showMonument={Boolean(summary?.hasMonument)} />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2 text-xs text-slate-400">
                           <span
@@ -202,8 +288,17 @@ export function MatchSummaryModal({
                           <span className="whitespace-nowrap">{p.label}</span>
                           <span aria-hidden="true">·</span>
                           <span className={survived ? 'text-emerald-400 font-medium' : 'text-rose-400 font-medium'}>
-                            {survived ? 'Overwinnaar' : 'Verslagen'}
+                            {p.isPlayer && isVictory
+                              ? 'Overwinnaar'
+                              : survived
+                              ? 'Actief'
+                              : 'Verslagen'}
                           </span>
+                          {summary?.hasMonument && (
+                            <span className="border border-[#E5B869]/50 bg-[#E5B869]/15 px-1.5 py-0.5 font-mono text-[10px] text-[#F5D692]">
+                              Wonder
+                            </span>
+                          )}
                         </div>
                         <h3 className="text-base font-semibold text-slate-50 truncate mt-0.5">
                           {p.profile.factionName}
@@ -214,16 +309,27 @@ export function MatchSummaryModal({
                       </div>
                     </div>
 
-                    {/* Match Stats (Unboxed Tabular Metadata) */}
+                    {/* Match Stats (Citybuilder + Military Tabular Metadata) */}
                     {summary && (
-                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 border-y border-slate-800/80 py-2 text-xs font-mono tabular-nums text-slate-300">
-                        <span>Tijdperk {AGE_ROMAN[summary.age]}</span>
-                        <span className="text-slate-600" aria-hidden="true">·</span>
-                        <span>Kills {summary.kills}</span>
-                        <span className="text-slate-600" aria-hidden="true">·</span>
-                        <span>Getraind {summary.unitsTrained}</span>
-                        <span className="text-slate-600" aria-hidden="true">·</span>
-                        <span>Verwoest {summary.buildingsDestroyed}</span>
+                      <div className="space-y-1 border-y border-slate-800/80 py-2 text-xs font-mono tabular-nums text-slate-300">
+                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                          <span className="text-[#E5B869]">Tijdperk {AGE_ROMAN[summary.age]}</span>
+                          <span className="text-slate-600" aria-hidden="true">·</span>
+                          <span className="text-yellow-300">{summary.gold} G</span>
+                          <span className="text-slate-600" aria-hidden="true">·</span>
+                          <span className="text-emerald-300">{summary.happiness}% Tevr</span>
+                          <span className="text-slate-600" aria-hidden="true">·</span>
+                          <span className="text-sky-300">Omzet {summary.tradeVolumeGold} G</span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-slate-400">
+                          <span>Gebouwd {summary.buildingsBuilt}</span>
+                          <span className="text-slate-600" aria-hidden="true">·</span>
+                          <span>Kills {summary.kills}</span>
+                          <span className="text-slate-600" aria-hidden="true">·</span>
+                          <span>Getraind {summary.unitsTrained}</span>
+                          <span className="text-slate-600" aria-hidden="true">·</span>
+                          <span>Verwoest {summary.buildingsDestroyed}</span>
+                        </div>
                       </div>
                     )}
 

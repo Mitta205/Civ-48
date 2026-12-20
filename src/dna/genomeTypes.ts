@@ -80,6 +80,7 @@ export type BuildingClass =
   | 'nexus'
   | 'house'
   | 'road'
+  | 'monument'
   | 'farm'
   | 'lumberCamp'
   | 'quarryMine'
@@ -96,6 +97,7 @@ export const ALL_BUILDING_CLASSES: readonly BuildingClass[] = [
   'nexus',
   'house',
   'road',
+  'monument',
   'farm',
   'lumberCamp',
   'quarryMine',

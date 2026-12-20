@@ -7,6 +7,7 @@ import {
   HudSnapshot,
   clearSelection,
   createWorldState,
+  enableEndlessMode,
   selectAtPoint,
   selectInBox,
   selectUnitsOfClassInView,
@@ -40,6 +41,7 @@ import {
   adoptXenogeneticPatent,
   declareDiplomaticWar,
   proposePeaceTreaty,
+  respondToDiplomaticProposal,
   respondToTributeDemand,
   sendDiplomaticGift,
   toggleAllianceTreaty,
@@ -707,6 +709,19 @@ export function GameViewport({
       runDiplomacyAction((w) => respondToTributeDemand(w, demandId, accept)),
     [runDiplomacyAction]
   );
+  const handleRespondProposal = useCallback(
+    (proposalId: number, accept: boolean) =>
+      runDiplomacyAction((w) => respondToDiplomaticProposal(w, proposalId, accept)),
+    [runDiplomacyAction]
+  );
+  const handleContinueEndless = useCallback(() => {
+    const world = stateRef.current;
+    const controller = loopRef.current;
+    if (!world || !controller) return;
+    enableEndlessMode(world);
+    handleSetGameSpeed(world.gameSpeed);
+    controller.forceHudSync();
+  }, [handleSetGameSpeed]);
   const handleAdoptGuestPatent = useCallback(
     (partnerId: string, nodeId: string) =>
       runDiplomacyAction((w) => adoptXenogeneticPatent(w, partnerId, nodeId)),
@@ -811,6 +826,7 @@ export function GameViewport({
         onDeclareWar={handleDeclareWar}
         onProposePeace={handleProposePeace}
         onRespondTribute={handleRespondTribute}
+        onRespondProposal={handleRespondProposal}
         onAdoptGuestPatent={handleAdoptGuestPatent}
         onUpdateAutoTradeRule={handleUpdateAutoTradeRule}
         onBuildMarketShortcut={() => updatePlacementMode('market')}
@@ -926,9 +942,11 @@ export function GameViewport({
       {hud?.matchResult && (
         <MatchSummaryModal
           result={hud.matchResult}
+          victoryRoute={hud.victoryRoute}
           durationSeconds={hud.matchEndedAt ?? hud.elapsedSeconds}
           participants={participants}
           factionSummaries={hud.factionSummaries}
+          onContinueEndless={handleContinueEndless}
           onPlayAgain={handlePlayAgain}
           onExitToLab={onExitBattle}
           onLoadDnaForNextMatch={onUseDnaForNextMatch}

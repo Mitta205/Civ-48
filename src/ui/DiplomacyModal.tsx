@@ -66,6 +66,7 @@ export interface DiplomacyModalProps {
   onDeclareWar: (factionId: string) => DiplomaticActionResult | null;
   onProposePeace: (factionId: string) => DiplomaticActionResult | null;
   onRespondTribute: (demandId: number, accept: boolean) => DiplomaticActionResult | null;
+  onRespondProposal: (proposalId: number, accept: boolean) => DiplomaticActionResult | null;
   onAdoptGuestPatent: (partnerId: string, nodeId: string) => DiplomaticActionResult | null;
   onUpdateAutoTradeRule: (
     partnerId: string,
@@ -173,6 +174,7 @@ export function DiplomacyModal({
   onDeclareWar,
   onProposePeace,
   onRespondTribute,
+  onRespondProposal,
   onAdoptGuestPatent,
   onUpdateAutoTradeRule,
   onBuildMarketShortcut,
@@ -189,9 +191,11 @@ export function DiplomacyModal({
       !selectedFactionId ||
       !npcEntries.some((entry) => entry.factionId === selectedFactionId)
     ) {
-      // Prioritize faction with pending tribute demand if any
-      const tributeTarget = npcEntries.find((e) => e.pendingTribute !== null);
-      setSelectedFactionId(tributeTarget?.factionId ?? npcEntries[0]?.factionId ?? null);
+      // Prioritize faction with pending tribute demand or diplomatic proposal
+      const urgentTarget =
+        npcEntries.find((e) => e.pendingTribute !== null) ??
+        npcEntries.find((e) => e.pendingProposal !== null);
+      setSelectedFactionId(urgentTarget?.factionId ?? npcEntries[0]?.factionId ?? null);
     }
   }, [open, npcEntries, selectedFactionId]);
 
@@ -359,6 +363,11 @@ export function DiplomacyModal({
 
                       {/* Active treaties & alerts strip */}
                       <div className="mt-1.5 flex flex-wrap items-center gap-1 font-mono text-[9px]">
+                        {entry.pendingProposal && (
+                          <span className="border border-[#E5B869]/80 bg-amber-950/60 px-1 py-0.5 text-[#F5D692] font-bold">
+                            VOORSTEL
+                          </span>
+                        )}
                         {entry.treaties.alliance && (
                           <span className="border border-sky-400/50 bg-sky-950/50 px-1 py-0.5 text-sky-300">
                             ALLIANTIE
@@ -528,6 +537,62 @@ export function DiplomacyModal({
                       className="border border-rose-500/70 bg-rose-950/60 px-3 py-1.5 text-xs font-semibold text-rose-200 hover:bg-rose-900/70 cursor-pointer"
                     >
                       Weiger Eis (-22 relatie)
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Pending NPC Diplomatic Proposal Callout (Trade Offer / Science Offer / Border Warning) */}
+              {selectedEntry.pendingProposal && (
+                <div
+                  className={`flex flex-wrap items-center justify-between gap-3 border-b px-5 py-3 ${
+                    selectedEntry.pendingProposal.kind === 'border_warning'
+                      ? 'border-orange-500/55 bg-orange-950/35'
+                      : 'border-[#E5B869]/55 bg-amber-950/25'
+                  }`}
+                >
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    {selectedEntry.pendingProposal.kind === 'border_warning' ? (
+                      <AlertTriangle className="h-4 w-4 text-orange-400 shrink-0 mt-0.5" />
+                    ) : (
+                      <Handshake className="h-4 w-4 text-[#E5B869] shrink-0 mt-0.5" />
+                    )}
+                    <div className="text-xs">
+                      <div className="font-display font-bold text-[#F5D692]">
+                        {selectedEntry.pendingProposal.title}
+                      </div>
+                      <div className="text-[#D5DCE6] mt-0.5">
+                        {selectedEntry.pendingProposal.message}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={resources.gold < selectedEntry.pendingProposal.goldCost}
+                      onClick={() =>
+                        triggerAction(
+                          onRespondProposal(selectedEntry.pendingProposal!.id, true)
+                        )
+                      }
+                      className={`px-3 py-1.5 text-xs font-semibold ${
+                        resources.gold >= selectedEntry.pendingProposal.goldCost
+                          ? 'rts-btn-primary cursor-pointer'
+                          : 'rts-btn opacity-50 cursor-not-allowed'
+                      }`}
+                    >
+                      {selectedEntry.pendingProposal.acceptLabel}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        triggerAction(
+                          onRespondProposal(selectedEntry.pendingProposal!.id, false)
+                        )
+                      }
+                      className="border border-slate-700 bg-[#151A25] px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-[#1E2534] cursor-pointer"
+                    >
+                      {selectedEntry.pendingProposal.declineLabel}
                     </button>
                   </div>
                 </div>

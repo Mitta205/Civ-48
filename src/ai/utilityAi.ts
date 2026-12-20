@@ -1,10 +1,11 @@
-import { BuildingClass, CoreBase, FactionProfile, UnitClass } from '../dna/genomeTypes';
+import { AgeTier, BuildingClass, CoreBase, FactionProfile, UnitClass } from '../dna/genomeTypes';
 import {
   BuildingEntity,
   GameWorldState,
   UnitEntity,
+  hasVitalBuildings,
 } from '../engine/gameState';
-import { ResourceKind, ResourceNode, TILE_SIZE } from '../engine/mapGen';
+import { ResourceKind, ResourceNode, TILE_SIZE, tileToWorldCenter } from '../engine/mapGen';
 import {
   assignWorkersToBuild,
   assignWorkersToResource,
@@ -13,10 +14,24 @@ import {
   evaluateBuildingPlacement,
   getNextAgeUpgradeInfo,
   placeBuildingBlueprint,
+  placeRoadTile,
   startAgeUpgrade,
 } from '../engine/economyAndBuild';
 import { canFactionDetectUnit } from '../engine/combat';
-import { areFactionsAtWar } from '../engine/diplomacyAndTrade';
+import {
+  areFactionsAtWar,
+  declareNpcFactionWar,
+  getDnaTemperament,
+  getRelation,
+  sendNpcDiplomaticProposal,
+} from '../engine/diplomacyAndTrade';
+import { TRADABLE_GOODS, TradableGoodKey, executeSpotTrade } from '../engine/marketSim';
+import {
+  getBuildingUpgradeCost,
+  isSpecializableBuilding,
+  researchTechNode,
+  upgradeBuildingLevel,
+} from '../engine/researchSystem';
 
 export type AiArchetypeId = 'raider' | 'fortress' | 'boomer';
 
@@ -31,9 +46,25 @@ interface AiFactionMemory {
   archetype: AiArchetypeInfo;
   lastWaveTick: number;
   waveCount: number;
+  lastMarketTradeAt: number;
+  lastProposalAt: number;
+  lastRoadAt: number;
+  lastUpgradeAt: number;
+  roadCursor: number;
 }
 
 const aiMemoryMap = new WeakMap<GameWorldState, Map<string, AiFactionMemory>>();
+
+const NPC_TARGET_RESERVE: Record<TradableGoodKey, number> = {
+  food: 165,
+  timber: 165,
+  stone: 140,
+  ore: 120,
+  aether: 90,
+  materials: 85,
+  alloys: 70,
+  consumerGoods: 75,
+};
 
 /**
  * Derive NPC strategic archetype directly from Chromosome 4 codons,
@@ -50,11 +81,9 @@ export function classifyFactionArchetype(profile: FactionProfile): AiArchetypeIn
     counts[codon.resolved[2]] += 2.5 * w;
   }
 
-  // Factor in global dominant/secondary genes
   counts[profile.dominantBase] += 4;
   counts[profile.secondaryBase] += 2;
 
-  // Measure latent Pos2 potential across all 16 codons
   let latentPower = 0;
   for (const chr of profile.chromosomes) {
     for (const codon of chr) {
@@ -82,7 +111,7 @@ export function classifyFactionArchetype(profile: FactionProfile): AiArchetypeIn
     return {
       id: 'raider',
       label: 'Agressieve Raider',
-      summary: 'Vroege kazerne, snelle Flankers/Vanguards en vroege aanvalsgolven in Tijdperk I/II.',
+      summary: 'Vroege kazerne, waakzame grensdruk en snelle oorlogsvoering zodra relaties verzuren.',
       chr4Drivers,
     };
   }
@@ -90,14 +119,14 @@ export function classifyFactionArchetype(profile: FactionProfile): AiArchetypeIn
     return {
       id: 'fortress',
       label: 'Vestingbouwer',
-      summary: 'Torens rond grondstoffen en zware Vanguard + Apex belegeringslegers.',
+      summary: 'Versterkte stadswijken, wachttorens rond grondstoffen en zware gilde-industrie.',
       chr4Drivers,
     };
   }
   return {
     id: 'boomer',
-    label: 'Late-Game Boomer',
-    summary: 'Extra werkers, snelle klim naar Tijdperk III/IV en gemuteerde Fort-legers.',
+    label: 'Handels- & Groei-Metropool',
+    summary: 'Snelle uitbouw naar Tijdperk IV–V, actieve wereldmarkthandel en hoge kennisproductie.',
     chr4Drivers,
   };
 }
@@ -110,7 +139,18 @@ function getMemory(state: GameWorldState, factionId: string, profile: FactionPro
   }
   let mem = perState.get(factionId);
   if (!mem) {
-    mem = { archetype: classifyFactionArchetype(profile), lastWaveTick: 0, waveCount: 0 };
+    // Stagger initial proposal & trade timers deterministically per faction
+    const hash = factionId.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
+    mem = {
+      archetype: classifyFactionArchetype(profile),
+      lastWaveTick: 0,
+      waveCount: 0,
+      lastMarketTradeAt: 22 + (hash % 14),
+      lastProposalAt: 52 + (hash % 25),
+      lastRoadAt: 8 + (hash % 6),
+      lastUpgradeAt: 35 + (hash % 15),
+      roadCursor: 0,
+    };
     perState.set(factionId, mem);
   }
   return mem;
@@ -141,24 +181,55 @@ function findPlacementNear(
   return null;
 }
 
+function findNearestNode(
+  state: GameWorldState,
+  kind: ResourceKind,
+  x: number,
+  y: number,
+  maxDistPx = Infinity
+): ResourceNode | null {
+  let best: ResourceNode | null = null;
+  let bestDist = maxDistPx;
+  for (const r of state.map.resources) {
+    if (r.amount <= 0 || r.kind !== kind) continue;
+    const d = Math.hypot(r.x - x, r.y - y);
+    if (d < bestDist) {
+      bestDist = d;
+      best = r;
+    }
+  }
+  if (best || maxDistPx < Infinity) return best;
+  for (const r of state.map.resources) {
+    if (r.amount <= 0) continue;
+    const d = Math.hypot(r.x - x, r.y - y);
+    if (d < bestDist) {
+      bestDist = d;
+      best = r;
+    }
+  }
+  return best;
+}
+
 function pickResourceKindForWorker(
   state: GameWorldState,
   factionId: string,
   archetype: AiArchetypeId,
   workers: UnitEntity[],
-  age: number
+  age: AgeTier
 ): ResourceKind {
   const rt = state.factionRuntime[factionId];
   const desired: Record<ResourceKind, number> =
     archetype === 'boomer'
-      ? { food: 0.24, timber: 0.24, stone: 0.2, ore: 0.16, aether: 0.16 }
+      ? { food: 0.22, timber: 0.22, stone: 0.2, ore: 0.18, aether: 0.18 }
       : archetype === 'fortress'
-      ? { food: 0.2, timber: 0.2, stone: 0.24, ore: 0.22, aether: 0.14 }
-      : { food: 0.26, timber: 0.24, stone: 0.18, ore: 0.2, aether: 0.12 };
+      ? { food: 0.18, timber: 0.18, stone: 0.26, ore: 0.22, aether: 0.16 }
+      : { food: 0.24, timber: 0.22, stone: 0.18, ore: 0.22, aether: 0.14 };
 
-  if (age >= 2) {
-    desired.aether += 0.04;
-    desired.timber -= 0.04;
+  if (age >= 3) {
+    desired.aether += 0.08;
+    desired.ore += 0.04;
+    desired.timber -= 0.06;
+    desired.food -= 0.06;
   }
 
   const assigned: Record<ResourceKind, number> = {
@@ -181,7 +252,7 @@ function pickResourceKindForWorker(
 
   for (const kind of kinds) {
     const workerDeficit = desired[kind] - assigned[kind] / totalWorkers;
-    const stockPenalty = rt.resources[kind] / 520;
+    const stockPenalty = rt.resources[kind] / 500;
     const score = workerDeficit * 2.2 - stockPenalty;
     if (score > bestNeed) {
       bestNeed = score;
@@ -191,41 +262,11 @@ function pickResourceKindForWorker(
   return bestKind;
 }
 
-function findNearestNode(
-  state: GameWorldState,
-  kind: ResourceKind,
-  x: number,
-  y: number
-): ResourceNode | null {
-  let best: ResourceNode | null = null;
-  let bestDist = Infinity;
-  for (const r of state.map.resources) {
-    if (r.amount <= 0 || r.kind !== kind) continue;
-    const d = Math.hypot(r.x - x, r.y - y);
-    if (d < bestDist) {
-      bestDist = d;
-      best = r;
-    }
-  }
-  if (best) return best;
-  // Fallback to any available resource node
-  for (const r of state.map.resources) {
-    if (r.amount <= 0) continue;
-    const d = Math.hypot(r.x - x, r.y - y);
-    if (d < bestDist) {
-      bestDist = d;
-      best = r;
-    }
-  }
-  return best;
-}
-
 function findTowerAnchor(
   state: GameWorldState,
   nexus: BuildingEntity,
   existingTowers: BuildingEntity[]
 ): { x: number; y: number } {
-  // Fortress AI protects its nearest unguarded resource clusters first
   const nearbyRes = state.map.resources
     .filter((r) => r.amount > 0 && Math.hypot(r.x - nexus.x, r.y - nexus.y) <= TILE_SIZE * 14)
     .sort((a, b) => Math.hypot(a.x - nexus.x, a.y - nexus.y) - Math.hypot(b.x - nexus.x, b.y - nexus.y));
@@ -235,21 +276,322 @@ function findTowerAnchor(
       (t) => Math.hypot(t.x - res.x, t.y - res.y) <= TILE_SIZE * 5.5
     );
     if (!alreadyGuarded) {
-      return { x: (res.x + nexus.x) * 0.5 + (res.x - nexus.x) * 0.35, y: (res.y + nexus.y) * 0.5 + (res.y - nexus.y) * 0.35 };
+      return {
+        x: (res.x + nexus.x) * 0.5 + (res.x - nexus.x) * 0.35,
+        y: (res.y + nexus.y) * 0.5 + (res.y - nexus.y) * 0.35,
+      };
     }
   }
   return { x: nexus.x, y: nexus.y };
 }
 
-function chooseEnemyTargetBuilding(state: GameWorldState, factionId: string, fromX: number, fromY: number): BuildingEntity | null {
+/**
+ * Finds the best city-planning anchor for each specialized building class so NPC cities
+ * form coherent Anno-style districts (extractors near resources, houses near Market/School).
+ */
+function pickCityAnchorForBuilding(
+  state: GameWorldState,
+  buildingClass: BuildingClass,
+  nexus: BuildingEntity,
+  myBuildings: BuildingEntity[],
+  toCenter: number
+): { x: number; y: number; angle: number; minR: number; maxR: number } {
+  const market = myBuildings.find((b) => b.buildingClass === 'market');
+  const school = myBuildings.find((b) => b.buildingClass === 'school');
+
+  if (buildingClass === 'house') {
+    const civicAnchor = market ?? school ?? nexus;
+    return {
+      x: civicAnchor.x,
+      y: civicAnchor.y,
+      angle: toCenter + Math.PI * 0.72,
+      minR: 3.5,
+      maxR: 8.5,
+    };
+  }
+  if (buildingClass === 'farm') {
+    const foodNode = findNearestNode(state, 'food', nexus.x, nexus.y, TILE_SIZE * 14);
+    if (foodNode) return { x: foodNode.x, y: foodNode.y, angle: toCenter + Math.PI, minR: 2.5, maxR: 7 };
+    return { x: nexus.x, y: nexus.y, angle: toCenter + Math.PI * 0.85, minR: 4.5, maxR: 11 };
+  }
+  if (buildingClass === 'lumberCamp') {
+    const timberNode = findNearestNode(state, 'timber', nexus.x, nexus.y, TILE_SIZE * 14);
+    if (timberNode) return { x: timberNode.x, y: timberNode.y, angle: toCenter - Math.PI * 0.6, minR: 2.5, maxR: 7 };
+    return { x: nexus.x, y: nexus.y, angle: toCenter - Math.PI * 0.65, minR: 4.5, maxR: 11 };
+  }
+  if (buildingClass === 'quarryMine') {
+    const oreOrStone =
+      findNearestNode(state, 'ore', nexus.x, nexus.y, TILE_SIZE * 15) ??
+      findNearestNode(state, 'stone', nexus.x, nexus.y, TILE_SIZE * 15);
+    if (oreOrStone) return { x: oreOrStone.x, y: oreOrStone.y, angle: toCenter + Math.PI * 0.45, minR: 2.5, maxR: 7.5 };
+    return { x: nexus.x, y: nexus.y, angle: toCenter + Math.PI * 0.4, minR: 4.5, maxR: 11 };
+  }
+  if (buildingClass === 'market') {
+    return { x: nexus.x, y: nexus.y, angle: toCenter + Math.PI * 0.6, minR: 4.5, maxR: 9.5 };
+  }
+  if (buildingClass === 'school') {
+    const anchor = market ?? nexus;
+    return { x: anchor.x, y: anchor.y, angle: toCenter - Math.PI * 0.45, minR: 4, maxR: 9 };
+  }
+  // Industrial processing (workshop, artisan, foundry)
+  return { x: nexus.x, y: nexus.y, angle: toCenter - Math.PI * 0.35, minR: 4.5, maxR: 12 };
+}
+
+/**
+ * Lays short connecting road tiles between the NPC Nexus and its key civic/industrial buildings
+ * so buildings earn the +15% road logistics bonus and towns visibly connect.
+ */
+function tryBuildConnectingRoads(
+  state: GameWorldState,
+  factionId: string,
+  nexus: BuildingEntity,
+  myBuildings: BuildingEntity[],
+  mem: AiFactionMemory
+): void {
+  const rt = state.factionRuntime[factionId];
+  if (!rt || rt.resources.stone < 14) return;
+  if (state.elapsedSeconds - mem.lastRoadAt < 6.5) return;
+
+  const targets = myBuildings.filter(
+    (b) =>
+      b.id !== nexus.id &&
+      b.isConstructed &&
+      (b.buildingClass === 'market' ||
+        b.buildingClass === 'school' ||
+        b.buildingClass === 'workshop' ||
+        b.buildingClass === 'foundry' ||
+        b.buildingClass === 'artisan' ||
+        b.buildingClass === 'house')
+  );
+  if (targets.length === 0) return;
+
+  const dest = targets[mem.roadCursor % targets.length];
+  mem.roadCursor++;
+
+  let tx = nexus.tileX;
+  let ty = nexus.tileY;
+  const endTx = dest.tileX;
+  const endTy = dest.tileY;
+  const maxSteps = Math.min(18, Math.abs(endTx - tx) + Math.abs(endTy - ty));
+  let laid = 0;
+
+  for (let step = 0; step < maxSteps && laid < 2; step++) {
+    if (tx !== endTx) {
+      tx += tx < endTx ? 1 : -1;
+    } else if (ty !== endTy) {
+      ty += ty < endTy ? 1 : -1;
+    } else {
+      break;
+    }
+    if (tx <= 1 || ty <= 1 || tx >= state.mapWidth - 2 || ty >= state.mapHeight - 2) break;
+    const idx = ty * state.mapWidth + tx;
+    if (state.map.roads[idx] > 0 || state.map.blocked[idx] !== 0) continue;
+
+    const pt = tileToWorldCenter(tx, ty, TILE_SIZE);
+    if (placeRoadTile(state, factionId, pt.x, pt.y)) {
+      laid++;
+    }
+  }
+
+  if (laid > 0) {
+    mem.lastRoadAt = state.elapsedSeconds;
+  }
+}
+
+/**
+ * NPCs actively trade surpluses and shortages on the World Market (`marketSim.ts`),
+ * making global prices, scarcity multipliers, and price trends react dynamically.
+ */
+function stepNpcWorldMarketTrading(
+  state: GameWorldState,
+  factionId: string,
+  profile: FactionProfile,
+  mem: AiFactionMemory
+): void {
+  const rt = state.factionRuntime[factionId];
+  if (!rt) return;
+
+  const temp = getDnaTemperament(profile);
+  const tradeInterval = temp.lovesTrade ? 11 : mem.archetype.id === 'boomer' ? 13 : 17;
+  if (state.elapsedSeconds - mem.lastMarketTradeAt < tradeInterval) return;
+
+  const hasMarket = state.buildings.some(
+    (b) => b.factionId === factionId && b.buildingClass === 'market' && b.isConstructed && b.hp > 0
+  );
+  if (!hasMarket) return;
+
+  const ageScale = 0.8 + rt.age * 0.22;
+  const nextAge = getNextAgeUpgradeInfo(profile, rt.age);
+
+  // 1. Check if NPC has a critical deficit (especially for Age upgrade or core chain) -> BUY
+  if (rt.resources.gold >= 95) {
+    let bestBuyGood: TradableGoodKey | null = null;
+    let bestUrgency = 0;
+
+    for (const good of TRADABLE_GOODS) {
+      const stock = rt.resources[good];
+      const baseTarget = NPC_TARGET_RESERVE[good] * ageScale;
+      const ageNeed = nextAge?.cost[good] ?? 0;
+      const desired = Math.max(baseTarget * 0.55, ageNeed * 0.95);
+      if (stock >= desired) continue;
+
+      // Don't buy processed goods in Era I if we haven't reached their Era yet (except materials)
+      if (rt.age === 1 && (good === 'alloys' || good === 'consumerGoods')) continue;
+      if (rt.age === 2 && good === 'alloys') continue;
+
+      const priceRatio = state.market.goods[good]?.scarcityMultiplier ?? 1;
+      const urgency = ((desired - stock) / Math.max(25, desired)) / Math.max(0.65, priceRatio * 0.75);
+      if (urgency > bestUrgency) {
+        bestUrgency = urgency;
+        bestBuyGood = good;
+      }
+    }
+
+    if (bestBuyGood && bestUrgency >= 0.45) {
+      const batch = rt.resources.gold >= 260 ? 50 : 25;
+      const res = executeSpotTrade(state, factionId, bestBuyGood, 'buy', batch);
+      if (res.ok) {
+        mem.lastMarketTradeAt = state.elapsedSeconds;
+        return;
+      }
+    }
+  }
+
+  // 2. Check if NPC has a strong surplus (or lucrative high price) -> SELL
+  let bestSellGood: TradableGoodKey | null = null;
+  let bestSellScore = 0;
+
+  for (const good of TRADABLE_GOODS) {
+    const stock = rt.resources[good];
+    const baseTarget = NPC_TARGET_RESERVE[good] * ageScale;
+    const ageNeed = nextAge?.cost[good] ?? 0;
+    const keepFloor = Math.max(baseTarget * 1.1, ageNeed * 1.05);
+    const priceMult = state.market.goods[good]?.scarcityMultiplier ?? 1;
+
+    const surplusRatio = (stock - keepFloor) / Math.max(40, baseTarget);
+    const highPriceOpportunity = priceMult >= 1.25 && stock > keepFloor * 0.85;
+    if (surplusRatio > 0.35 || highPriceOpportunity) {
+      const score = Math.max(0.2, surplusRatio) * priceMult;
+      if (score > bestSellScore && stock >= 60) {
+        bestSellScore = score;
+        bestSellGood = good;
+      }
+    }
+  }
+
+  if (bestSellGood) {
+    const stock = rt.resources[bestSellGood];
+    const batch = stock >= 260 ? 50 : 25;
+    const res = executeSpotTrade(state, factionId, bestSellGood, 'sell', batch);
+    if (res.ok) {
+      mem.lastMarketTradeAt = state.elapsedSeconds;
+    }
+  }
+}
+
+/**
+ * Periodically sends DNA-flavored diplomatic proposals to the player
+ * (Trade Treaty from O/S, Science Treaty from A, Border Warning from K/X/V),
+ * and evaluates war declarations strictly by archetype thresholds (Raider < -35).
+ */
+function stepNpcDiplomacyAndWarDecisions(
+  state: GameWorldState,
+  factionId: string,
+  profile: FactionProfile,
+  mem: AiFactionMemory
+): void {
+  const playerId = state.playerFactionId;
+  const rt = state.factionRuntime[factionId];
+  if (!rt) return;
+
+  const temp = getDnaTemperament(profile);
+  const playerRel = getRelation(state, factionId, playerId);
+
+  // 1. Diplomatic proposals to the player (spaced cleanly so they feel deliberate)
+  if (
+    playerRel &&
+    !playerRel.atWar &&
+    state.elapsedSeconds - mem.lastProposalAt >= 95 &&
+    state.elapsedSeconds >= 55
+  ) {
+    const hasMarket = state.buildings.some(
+      (b) => b.factionId === factionId && b.buildingClass === 'market' && b.isConstructed && b.hp > 0
+    );
+
+    if (
+      (temp.lovesTrade || temp.primaryBase === 'O' || temp.primaryBase === 'S') &&
+      hasMarket &&
+      !playerRel.treaties.trade &&
+      !playerRel.treaties.embargo &&
+      playerRel.score >= 6
+    ) {
+      if (sendNpcDiplomaticProposal(state, factionId, 'trade_treaty')) {
+        mem.lastProposalAt = state.elapsedSeconds;
+      }
+    } else if (
+      (temp.valuesKnowledge || temp.primaryBase === 'A') &&
+      rt.age >= 2 &&
+      !playerRel.treaties.science &&
+      playerRel.score >= 34
+    ) {
+      if (sendNpcDiplomaticProposal(state, factionId, 'science_treaty')) {
+        mem.lastProposalAt = state.elapsedSeconds;
+      }
+    } else if (
+      (temp.respectsStrength || temp.hatesBorderPollution || temp.primaryBase === 'K' || temp.primaryBase === 'X') &&
+      !playerRel.treaties.alliance &&
+      !playerRel.treaties.nonAggression &&
+      state.elapsedSeconds >= playerRel.truceUntil &&
+      playerRel.score <= 8 &&
+      playerRel.score > -35
+    ) {
+      if (sendNpcDiplomaticProposal(state, factionId, 'border_warning')) {
+        mem.lastProposalAt = state.elapsedSeconds;
+      }
+    }
+  }
+
+  // 2. War declarations: Raider ONLY declares war when relation drops strictly below -35;
+  // other archetypes remain peaceful unless relation plunges <= -58.
+  const warThreshold = mem.archetype.id === 'raider' ? -35 : -58;
+  for (const other of state.factions) {
+    if (other.id === factionId || !hasVitalBuildings(state, other.id)) continue;
+    const rel = getRelation(state, factionId, other.id);
+    if (!rel || rel.atWar) continue;
+    if (rel.treaties.alliance || rel.treaties.nonAggression) continue;
+    if (state.elapsedSeconds < rel.truceUntil || state.elapsedSeconds < 65) continue;
+
+    const shouldDeclare =
+      mem.archetype.id === 'raider' ? rel.score < warThreshold : rel.score <= warThreshold;
+    if (shouldDeclare) {
+      const reason =
+        mem.archetype.id === 'raider'
+          ? `Relatie zakte onder -35 (${rel.score}): hun Raider-doctrine opende de aanval!`
+          : `Langdurig wantrouwen (${rel.score}) escaleerde tot een open oorlog.`;
+      declareNpcFactionWar(state, factionId, other.id, reason);
+    }
+  }
+}
+
+function chooseEnemyTargetBuilding(
+  state: GameWorldState,
+  factionId: string,
+  fromX: number,
+  fromY: number
+): BuildingEntity | null {
   let best: BuildingEntity | null = null;
   let bestScore = Infinity;
   for (const b of state.buildings) {
     if (b.factionId === factionId || b.hp <= 0) continue;
+    // STRICT WAR-ONLY RULE: Never target any faction unless formally at War
     if (!areFactionsAtWar(state, factionId, b.factionId)) continue;
     const dist = Math.hypot(b.x - fromX, b.y - fromY);
     const priorityBias =
-      b.buildingClass === 'nexus' ? -220 : b.buildingClass === 'fort' || b.buildingClass === 'barracks' ? -120 : 0;
+      b.buildingClass === 'nexus'
+        ? -220
+        : b.buildingClass === 'fort' || b.buildingClass === 'barracks'
+        ? -120
+        : 0;
     const score = dist + priorityBias;
     if (score < bestScore) {
       bestScore = score;
@@ -290,11 +632,16 @@ export function stepNpcUtilityAi(state: GameWorldState): void {
     const age = runtime.age;
     const ageMod = faction.profile.ages[age];
 
-    const nexus = myBuildings.find((b) => b.buildingClass === 'nexus' && b.isConstructed) ?? vitalBuildings[0];
+    const nexus =
+      myBuildings.find((b) => b.buildingClass === 'nexus' && b.isConstructed) ?? vitalBuildings[0];
     const myUnits = state.units.filter((u) => u.factionId === faction.id && u.hp > 0);
     const workers = myUnits.filter((u) => u.unitClass === 'worker');
     const combatUnits = myUnits.filter((u) => u.unitClass !== 'worker');
     const toCenter = Math.atan2(state.map.pixelHeight / 2 - nexus.y, state.map.pixelWidth / 2 - nexus.x);
+
+    const hasActiveWar = state.factions.some(
+      (other) => other.id !== faction.id && hasVitalBuildings(state, other.id) && areFactionsAtWar(state, faction.id, other.id)
+    );
 
     // 1. Ensure unfinished buildings have a builder & idle workers are harvesting
     const unfinished = myBuildings.filter((b) => !b.isConstructed);
@@ -314,9 +661,9 @@ export function stepNpcUtilityAi(state: GameWorldState): void {
       }
     }
 
-    // 2. Check base defense threat (only warring factions)
+    // 2. Check base defense threat (STRICTLY warring factions only)
     let intruder: UnitEntity | null = null;
-    let bestThreatDist = TILE_SIZE * 12;
+    let bestThreatDist = TILE_SIZE * 13;
     for (const u of state.units) {
       if (u.factionId === faction.id || u.hp <= 0) continue;
       if (!areFactionsAtWar(state, faction.id, u.factionId)) continue;
@@ -329,20 +676,41 @@ export function stepNpcUtilityAi(state: GameWorldState): void {
     }
 
     if (intruder) {
-      const defenders = combatUnits.filter((u) => u.order === 'idle' || Math.hypot(u.x - nexus.x, u.y - nexus.y) < TILE_SIZE * 14);
+      const defenders = combatUnits.filter(
+        (u) => u.order === 'idle' || Math.hypot(u.x - nexus.x, u.y - nexus.y) < TILE_SIZE * 15
+      );
       if (defenders.length > 0) dispatchCombatGroup(defenders, 'unit', intruder.id);
     }
 
-    // 3. Proactive Housing before hitting population cap
+    // 3. NPC World Market Trading & Diplomatic Proposals / War Decisions
+    stepNpcWorldMarketTrading(state, faction.id, faction.profile, mem);
+    stepNpcDiplomacyAndWarDecisions(state, faction.id, faction.profile, mem);
+
+    // 4. Proactive Housing Districts near Market/School (for tax, happiness & pop growth)
+    const countOf = (cls: BuildingClass) => myBuildings.filter((b) => b.buildingClass === cls).length;
+    const houseCount = countOf('house');
+    const targetHouses = Math.min(10, 2 + age * 2);
     const unfinishedHouse = unfinished.some((b) => b.buildingClass === 'house');
-    if (runtime.popUsed >= runtime.popCap - 2 && runtime.popCap < 160 && !unfinishedHouse) {
-      if (canAfford(runtime.resources, ageMod.buildings.house.cost)) {
-        const pos = findPlacementNear(state, faction.id, 'house', nexus.x, nexus.y, toCenter + Math.PI * 0.75, 4, 11);
-        if (pos) placeBuildingBlueprint(state, faction.id, 'house', pos.x, pos.y);
-      }
+    const needsHouse =
+      (runtime.popUsed >= runtime.popCap - 2 && runtime.popCap < 180) ||
+      (houseCount < targetHouses && countOf('farm') >= 1 && runtime.resources.timber >= 90);
+
+    if (needsHouse && !unfinishedHouse && canAfford(runtime.resources, ageMod.buildings.house.cost)) {
+      const anchor = pickCityAnchorForBuilding(state, 'house', nexus, myBuildings, toCenter);
+      const pos = findPlacementNear(
+        state,
+        faction.id,
+        'house',
+        anchor.x,
+        anchor.y,
+        anchor.angle,
+        anchor.minR,
+        anchor.maxR
+      );
+      if (pos) placeBuildingBlueprint(state, faction.id, 'house', pos.x, pos.y);
     }
 
-    // 4. Age Progression (Boomer prioritizes fast Age III/IV; others climb steadily)
+    // 5. Era I -> V Progression
     const nextAge = getNextAgeUpgradeInfo(faction.profile, age);
     const barracksList = myBuildings.filter((b) => b.buildingClass === 'barracks');
     const constructedBarracks = barracksList.filter((b) => b.isConstructed);
@@ -350,45 +718,54 @@ export function stepNpcUtilityAi(state: GameWorldState): void {
     const fortList = myBuildings.filter((b) => b.buildingClass === 'fort');
     const constructedForts = fortList.filter((b) => b.isConstructed);
 
+    const coreCityReadyForNextAge =
+      (age === 1 && countOf('farm') >= 1 && countOf('workshop') >= 1 && countOf('market') >= 1) ||
+      (age === 2 && countOf('school') >= 1 && countOf('artisan') >= 1) ||
+      (age === 3 && countOf('foundry') >= 1) ||
+      (age === 4 && countOf('foundry') >= 1 && countOf('school') >= 1);
+
     const wantsSaveForAge =
-      nextAge !== null &&
-      !runtime.ageUpgrade &&
-      ((arch === 'boomer' && workers.length >= 7 && (age < 3 || fortList.length > 0)) ||
-        (arch === 'fortress' && barracksList.length >= 1 && towerList.length >= 1 && age < 3) ||
-        (arch === 'raider' && barracksList.length >= 1 && mem.waveCount >= 1 && age < 3));
+      nextAge !== null && !runtime.ageUpgrade && coreCityReadyForNextAge && !hasActiveWar;
 
     if (nextAge && !runtime.ageUpgrade && canAfford(runtime.resources, nextAge.cost)) {
-      const allowAgeNow =
-        arch === 'boomer' || barracksList.length > 0 || state.elapsedSeconds > 110;
-      if (allowAgeNow) {
+      if (coreCityReadyForNextAge || state.elapsedSeconds > 120 * age) {
         startAgeUpgrade(state, faction.id);
       }
     }
 
-    // 5. Archetype-Driven Citybuilder & Military Placement
+    // 6. Full Anno-Style Citybuilder Plan (Eras I through V) + Short Connecting Roads
     const savingHard =
       wantsSaveForAge &&
       !intruder &&
       nextAge !== null &&
-      runtime.resources.food >= (nextAge.cost.food ?? 0) * 0.55;
+      runtime.resources.gold >= (nextAge.cost.gold ?? 0) * 0.55;
 
-    if (!savingHard) {
-      // Citybuilder economy chain: Farm, LumberCamp, Workshop, Market, School, Artisan, Foundry
-      const countOf = (cls: BuildingClass) => myBuildings.filter((b) => b.buildingClass === cls).length;
-      const economyPlan: Array<{ cls: BuildingClass; target: number; minAge: number }> = [
-        { cls: 'farm', target: 1, minAge: 1 },
-        { cls: 'lumberCamp', target: 1, minAge: 1 },
-        { cls: 'workshop', target: 1, minAge: 1 },
-        { cls: 'market', target: 1, minAge: 1 },
-        { cls: 'quarryMine', target: 1, minAge: 1 },
-        { cls: 'school', target: 1, minAge: 2 },
-        { cls: 'artisan', target: 1, minAge: 2 },
-        { cls: 'foundry', target: 1, minAge: 3 },
+    if (!savingHard && unfinished.length < 2) {
+      const economyPlan: Array<{ cls: BuildingClass; target: number; minAge: AgeTier }> = [
+        { cls: 'farm', target: age >= 4 ? 3 : age >= 2 ? 2 : 1, minAge: 1 },
+        { cls: 'lumberCamp', target: age >= 3 ? 2 : 1, minAge: 1 },
+        { cls: 'quarryMine', target: age >= 3 ? 2 : 1, minAge: 1 },
+        { cls: 'workshop', target: age >= 3 ? 2 : 1, minAge: 1 },
+        { cls: 'market', target: arch === 'boomer' && age >= 4 ? 2 : 1, minAge: 1 },
+        { cls: 'school', target: age >= 4 ? 2 : 1, minAge: 2 },
+        { cls: 'artisan', target: age >= 4 ? 2 : 1, minAge: 2 },
+        { cls: 'foundry', target: age >= 4 ? 2 : 1, minAge: 3 },
       ];
+
       for (const item of economyPlan) {
         if (age < item.minAge) continue;
         if (countOf(item.cls) < item.target && canAfford(runtime.resources, ageMod.buildings[item.cls].cost)) {
-          const pos = findPlacementNear(state, faction.id, item.cls, nexus.x, nexus.y, toCenter + Math.PI * 0.5, 4, 12);
+          const anchor = pickCityAnchorForBuilding(state, item.cls, nexus, myBuildings, toCenter);
+          const pos = findPlacementNear(
+            state,
+            faction.id,
+            item.cls,
+            anchor.x,
+            anchor.y,
+            anchor.angle,
+            anchor.minR,
+            anchor.maxR
+          );
           if (pos) {
             placeBuildingBlueprint(state, faction.id, item.cls, pos.x, pos.y);
             break;
@@ -396,30 +773,71 @@ export function stepNpcUtilityAi(state: GameWorldState): void {
         }
       }
 
-      // Fortress: prioritize defensive towers around resources
-      const desiredTowers = arch === 'fortress' ? (age === 1 ? 0 : age === 2 ? 3 : 4) : arch === 'boomer' ? (age >= 2 ? 1 : 0) : 0;
+      // Defensive towers & military infrastructure scaled by archetype + war posture
+      const desiredTowers =
+        arch === 'fortress'
+          ? age === 1
+            ? 0
+            : Math.min(5, age + 1)
+          : hasActiveWar && age >= 2
+          ? 2
+          : age >= 3
+          ? 1
+          : 0;
       if (age >= 2 && towerList.length < desiredTowers && canAfford(runtime.resources, ageMod.buildings.tower.cost)) {
         const anchor = arch === 'fortress' ? findTowerAnchor(state, nexus, towerList) : { x: nexus.x, y: nexus.y };
         const pos = findPlacementNear(state, faction.id, 'tower', anchor.x, anchor.y, toCenter, 3, 9);
         if (pos) placeBuildingBlueprint(state, faction.id, 'tower', pos.x, pos.y);
       }
 
-      // Barracks (Raider builds early & adds 2nd barracks in Age II+)
-      const desiredBarracks = arch === 'raider' ? (age >= 2 ? 2 : 1) : arch === 'fortress' ? 1 : age >= 2 ? 1 : 0;
+      const desiredBarracks =
+        arch === 'raider' ? (age >= 2 ? 2 : 1) : hasActiveWar ? 2 : age >= 2 ? 1 : 0;
       if (barracksList.length < desiredBarracks && canAfford(runtime.resources, ageMod.buildings.barracks.cost)) {
         const pos = findPlacementNear(state, faction.id, 'barracks', nexus.x, nexus.y, toCenter, 4.5, 11);
         if (pos) placeBuildingBlueprint(state, faction.id, 'barracks', pos.x, pos.y);
       }
 
-      // Fort in Age III+ (critical for Boomer & Fortress, helpful for Raider)
       if (age >= 3 && fortList.length < 1 && canAfford(runtime.resources, ageMod.buildings.fort.cost)) {
         const pos = findPlacementNear(state, faction.id, 'fort', nexus.x, nexus.y, toCenter, 5, 12);
         if (pos) placeBuildingBlueprint(state, faction.id, 'fort', pos.x, pos.y);
       }
     }
 
-    // 6. Worker & Military Production
-    const targetWorkers = arch === 'boomer' ? (age === 1 ? 10 : 13) : arch === 'fortress' ? (age === 1 ? 7 : 9) : age === 1 ? 6 : 8;
+    // Short connecting roads between Nexus and Civic/Industrial districts
+    tryBuildConnectingRoads(state, faction.id, nexus, myBuildings, mem);
+
+    // 7. Building Tier Upgrades (Level 1 -> 2 -> 3) & DNA Tech-Tree Research
+    if (!savingHard && state.elapsedSeconds - mem.lastUpgradeAt >= 28) {
+      // Upgrade one key civic/industrial building if affordable
+      const upgradable = myBuildings.find((b) => {
+        if (!b.isConstructed || !isSpecializableBuilding(b.buildingClass)) return false;
+        if (b.buildingLevel >= 3 || (b.buildingLevel === 2 && age < 4)) return false;
+        const cost = getBuildingUpgradeCost(b.buildingClass, b.buildingLevel);
+        return cost !== null && canAfford(runtime.resources, cost);
+      });
+      if (upgradable) {
+        if (upgradeBuildingLevel(state, upgradable.id)) {
+          mem.lastUpgradeAt = state.elapsedSeconds;
+        }
+      }
+
+      // Research one available DNA tech node when spare knowledge is available (keep buffer for Age upgrade)
+      const ageKnowledgeReserve = nextAge?.cost.knowledge ? nextAge.cost.knowledge * 0.75 : 0;
+      const availableNode = runtime.techTree.nodes.find(
+        (n) =>
+          n.era <= age &&
+          !runtime.researchedTechs[n.id] &&
+          runtime.resources.knowledge >= n.knowledgeCost + ageKnowledgeReserve
+      );
+      if (availableNode) {
+        const branch = arch === 'boomer' ? 'B' : 'A';
+        researchTechNode(state, faction.id, availableNode.id, branch);
+      }
+    }
+
+    // 8. Worker & Military Production
+    const targetWorkers =
+      arch === 'boomer' ? Math.min(14, 8 + age) : arch === 'fortress' ? Math.min(11, 6 + age) : Math.min(10, 6 + age);
     const queuedWorkers = myBuildings.reduce(
       (sum, b) => sum + b.trainQueue.filter((q) => q.unitClass === 'worker').length,
       0
@@ -433,17 +851,17 @@ export function stepNpcUtilityAi(state: GameWorldState): void {
       enqueueUnitProduction(state, nexus.id, 'worker');
     }
 
-    if (!savingHard || intruder) {
-      // Train Apex from Fort (Fortress & Boomer prioritize mutated Apex)
-      for (const fort of constructedForts) {
-        if (fort.trainQueue.length < 2) {
-          enqueueUnitProduction(state, fort.id, 'apex');
-        }
-      }
+    if (!savingHard || intruder || hasActiveWar) {
+      const peacetimeCap = arch === 'raider' ? 6 + age * 2 : arch === 'fortress' ? 5 + age * 2 : 4 + age * 2;
+      const wartimeCap = arch === 'raider' ? 14 + age * 4 : arch === 'fortress' ? 12 + age * 4 : 15 + age * 4;
+      const armyCap = hasActiveWar ? wartimeCap : peacetimeCap;
 
-      // Train Barracks units tailored by archetype
-      const armyCap = arch === 'raider' ? 14 + age * 4 : arch === 'fortress' ? 12 + age * 4 : 16 + age * 5;
       if (combatUnits.length < armyCap) {
+        for (const fort of constructedForts) {
+          if (fort.trainQueue.length < 1 && (hasActiveWar || combatUnits.filter((u) => u.unitClass === 'apex').length < 2)) {
+            enqueueUnitProduction(state, fort.id, 'apex');
+          }
+        }
         for (const bks of constructedBarracks) {
           if (bks.trainQueue.length >= 2) continue;
           const pick = pickUnitClassForArchetype(arch, combatUnits.length + bks.trainQueue.length);
@@ -452,7 +870,9 @@ export function stepNpcUtilityAi(state: GameWorldState): void {
       }
     }
 
-    // 7. Opportunistic engagement for marching attackers + Coordinated Attack Waves (War only)
+    // 9. Opportunistic engagement & Coordinated Attack Waves — STRICTLY WAR ONLY
+    if (!hasActiveWar) continue;
+
     for (const u of combatUnits) {
       if (u.order === 'attack' && u.attackTargetKind === 'building') {
         const nearEnemy = state.unitHash
@@ -485,10 +905,9 @@ export function stepNpcUtilityAi(state: GameWorldState): void {
       } else if (arch === 'fortress') {
         shouldLaunchWave = (age >= 3 && apexCount >= 1 && idleArmy.length >= 5) || idleArmy.length >= 7;
       } else {
-        // Late-Game Boomer waits for Age III/IV mutated Fort army (or huge overflow)
         shouldLaunchWave =
           (age >= 3 && constructedForts.length > 0 && (apexCount >= 2 || idleArmy.length >= 7)) ||
-          idleArmy.length >= 12;
+          idleArmy.length >= 10;
       }
     }
 

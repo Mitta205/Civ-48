@@ -4,17 +4,23 @@ import {
   ArrowUpCircle,
   BookOpen,
   Building2,
+  Check,
+  Coins,
   Crosshair,
   Dna,
   Factory,
   FlaskConical,
   Hammer,
   Handshake,
+  Infinity as InfinityIcon,
+  Landmark,
   Lock,
   Pause,
   Play,
   Scale,
   Shield,
+  Swords,
+  Trophy,
   X,
 } from 'lucide-react';
 import {
@@ -78,7 +84,7 @@ const BUILD_TABS: readonly CategoryTabDef[] = [
     id: 'citizens',
     label: 'Burgerij',
     shortLabel: 'Burgerij',
-    buildings: ['house', 'road', 'nexus'],
+    buildings: ['house', 'road', 'nexus', 'monument'],
   },
   {
     id: 'industry',
@@ -221,6 +227,7 @@ export function CommandHud({
 }: CommandHudProps) {
   const [activeCategory, setActiveCategory] = useState<BuildingCategory>('citizens');
   const [forceBuildMode, setForceBuildMode] = useState(false);
+  const [victoryPanelOpen, setVictoryPanelOpen] = useState(false);
 
   const age: AgeTier = hud?.age ?? 1;
   const ageMod = playerParticipant.profile.ages[age];
@@ -377,6 +384,36 @@ export function CommandHud({
               </span>
             )}
 
+            {hud && (
+              <button
+                type="button"
+                onClick={() => setVictoryPanelOpen((prev) => !prev)}
+                title="Bekijk voortgang van de 4 Overwinningsroutes"
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium whitespace-nowrap cursor-pointer ${
+                  victoryPanelOpen
+                    ? 'rts-subpanel-active text-[#F5D692]'
+                    : hud.endlessMode
+                    ? 'border border-emerald-500/55 bg-emerald-950/45 text-emerald-200'
+                    : 'rts-btn'
+                }`}
+              >
+                {hud.endlessMode ? (
+                  <InfinityIcon className="h-3.5 w-3.5 text-emerald-300" />
+                ) : (
+                  <Trophy className="h-3.5 w-3.5 text-[#E5B869]" />
+                )}
+                <span>{hud.endlessMode ? 'Endless' : 'Routes'}</span>
+                {!hud.endlessMode && hud.victoryProgress.length > 0 && (
+                  <span className="font-mono text-[10px] tabular-nums text-[#E8C074]">
+                    {Math.round(
+                      Math.max(...hud.victoryProgress.map((r) => r.progress)) * 100
+                    )}
+                    %
+                  </span>
+                )}
+              </button>
+            )}
+
             <button
               type="button"
               onClick={onToggleDiplomacy}
@@ -386,6 +423,8 @@ export function CommandHud({
                   ? 'rts-subpanel-active text-[#F5D692]'
                   : (hud?.diplomacy.pendingTributes.length ?? 0) > 0
                   ? 'border border-rose-400/80 bg-rose-950/60 text-rose-100'
+                  : (hud?.diplomacy.pendingProposals.length ?? 0) > 0
+                  ? 'border border-[#E5B869]/85 bg-amber-950/55 text-[#F5D692]'
                   : 'rts-btn'
               }`}
             >
@@ -398,6 +437,10 @@ export function CommandHud({
               {(hud?.diplomacy.pendingTributes.length ?? 0) > 0 ? (
                 <span className="font-mono text-[10px] font-bold text-rose-300 animate-pulse">
                   !
+                </span>
+              ) : (hud?.diplomacy.pendingProposals.length ?? 0) > 0 ? (
+                <span className="font-mono text-[10px] font-bold text-[#F5D692] animate-pulse">
+                  +{hud?.diplomacy.pendingProposals.length}
                 </span>
               ) : (hud?.diplomacy.activeWarCount ?? 0) > 0 ? (
                 <span className="font-mono text-[10px] tabular-nums text-rose-300">
@@ -593,6 +636,131 @@ export function CommandHud({
           </div>
         )}
       </header>
+
+      {/* Collapsible 4-Route Victory Progress Overlay */}
+      {victoryPanelOpen && hud && (
+        <aside
+          aria-label="Voortgang Overwinningsroutes"
+          className="pointer-events-auto rts-panel-elevated fixed top-[78px] right-3 z-30 w-[390px] max-w-[calc(100vw-24px)] shadow-2xl overflow-hidden"
+        >
+          <div className="flex items-center justify-between gap-2 border-b border-[#E5B869]/30 bg-[#0B0E14] px-3.5 py-2.5">
+            <div className="flex items-center gap-2 min-w-0">
+              {hud.endlessMode ? (
+                <InfinityIcon className="h-4 w-4 text-emerald-300 shrink-0" />
+              ) : (
+                <Trophy className="h-4 w-4 text-[#E5B869] shrink-0" />
+              )}
+              <div className="min-w-0">
+                <h3 className="font-display text-xs font-bold uppercase tracking-wider text-[#F3F4F6] truncate">
+                  {hud.endlessMode ? 'Endless Citybuilder · Overzicht' : '4 Overwinningsroutes'}
+                </h3>
+                <p className="text-[10px] text-[#9CA3AF]">
+                  {hud.endlessMode
+                    ? 'Vrij doorspelen actief — bouw zonder eindlimiet.'
+                    : 'Voltooi 1 van de 4 routes om de sessie te winnen.'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setVictoryPanelOpen(false)}
+              className="rts-btn p-1 text-slate-300 hover:text-white cursor-pointer"
+              aria-label="Sluit overwinningspaneel"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          <div className="divide-y divide-slate-800/80 bg-[#0E121B]/95">
+            {hud.victoryProgress.map((route) => {
+              const pct = Math.round(route.progress * 100);
+              const barColor =
+                route.id === 'wonder'
+                  ? 'bg-[#E5B869]'
+                  : route.id === 'economic'
+                  ? 'bg-amber-400'
+                  : route.id === 'diplomatic'
+                  ? 'bg-sky-400'
+                  : 'bg-rose-400';
+              const icon =
+                route.id === 'wonder' ? (
+                  <Landmark className="h-3.5 w-3.5 text-[#E5B869]" />
+                ) : route.id === 'economic' ? (
+                  <Coins className="h-3.5 w-3.5 text-amber-300" />
+                ) : route.id === 'diplomatic' ? (
+                  <Handshake className="h-3.5 w-3.5 text-sky-300" />
+                ) : (
+                  <Swords className="h-3.5 w-3.5 text-rose-400" />
+                );
+
+              return (
+                <div key={route.id} className="px-3.5 py-2.5 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-display text-xs font-semibold text-[#F3F4F6]">
+                      {icon}
+                      {route.label}
+                    </span>
+                    <span
+                      className={`font-mono text-[11px] font-semibold tabular-nums ${
+                        route.achieved ? 'text-emerald-300' : 'text-[#E5B869]'
+                      }`}
+                    >
+                      {route.achieved ? 'Voltooid' : `${pct}%`}
+                    </span>
+                  </div>
+
+                  <div className="h-1.5 w-full bg-[#06080D] border border-slate-800 overflow-hidden">
+                    <div
+                      className={`h-full transition-all duration-300 ${
+                        route.achieved ? 'bg-emerald-400' : barColor
+                      }`}
+                      style={{ width: `${Math.max(2, pct)}%` }}
+                    />
+                  </div>
+
+                  <div className="space-y-0.5 pt-0.5">
+                    {route.requirements.map((req, idx) => (
+                      <div
+                        key={idx}
+                        className="flex items-center justify-between gap-2 text-[10px]"
+                      >
+                        <span
+                          className={`inline-flex items-center gap-1 truncate ${
+                            req.met ? 'text-emerald-300' : 'text-[#B8C0CC]'
+                          }`}
+                        >
+                          {req.met ? (
+                            <Check className="h-3 w-3 shrink-0 text-emerald-400" />
+                          ) : (
+                            <span className="inline-block h-1.5 w-1.5 shrink-0 bg-slate-600" />
+                          )}
+                          <span className="truncate">{req.label}</span>
+                        </span>
+                        <span className="font-mono tabular-nums text-slate-400 shrink-0">
+                          {req.detail}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+
+                  {route.id === 'wonder' && age >= 5 && !route.achieved && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setVictoryPanelOpen(false);
+                        onSelectPlacement('monument');
+                      }}
+                      className="mt-1 w-full rts-btn-primary py-1 text-[11px] font-semibold cursor-pointer"
+                    >
+                      Plaats 4×4 {ageMod.buildings.monument.name}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </aside>
+      )}
 
       {/* Active Placement Mode Banner */}
       {placementBuilding && (

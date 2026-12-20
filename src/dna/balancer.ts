@@ -410,6 +410,43 @@ function buildBuildings(
       1,
       '+45% eenheidsnelheid op weg-tiles'
     ),
+    monument: mk(
+      'monument',
+      'citizens',
+      core.dominantBase === 'V'
+        ? 'DNA-Arboretum'
+        : core.dominantBase === 'A'
+        ? 'Aether-Kathedraal'
+        : core.dominantBase === 'F'
+        ? 'Ferro-Monoliet'
+        : core.dominantBase === 'K'
+        ? 'Kinetisch Pantéon'
+        : core.dominantBase === 'S'
+        ? 'Symmetrie-Citadel'
+        : core.dominantBase === 'X'
+        ? 'Mutagene Obelisk'
+        : core.dominantBase === 'O'
+        ? 'Gouden Beurskoepel'
+        : 'Nox-Sterrenwacht',
+      'Genetisch Wereldwonder (4×4) · T5 Overwinning',
+      2800,
+      10,
+      62,
+      16,
+      12,
+      0,
+      0,
+      {
+        stone: 240,
+        materials: 220,
+        alloys: 160,
+        consumerGoods: 120,
+        aether: 180,
+        gold: 500,
+      },
+      5,
+      'Voltooi voor Architecturale Overwinning'
+    ),
 
     // 2. Industrie & Ketens
     farm: mk(

@@ -1366,6 +1366,7 @@ const BUILDING_ORDER: readonly BuildingClass[] = [
   'barracks',
   'tower',
   'fort',
+  'monument',
 ];
 
 function VectorStrengthBars({ multipliers }: { multipliers: BaseVectorMap }) {

@@ -42,8 +42,10 @@ import {
   DiplomacyWorldState,
   HudDiplomacySnapshot,
   areFactionsAllied,
+  areFactionsAtWar,
   createHudDiplomacySnapshot,
   createInitialDiplomacyState,
+  getRelation,
 } from './diplomacyAndTrade';
 
 export enum FogState {
@@ -181,7 +183,7 @@ export interface BuildingEntity {
   y: number;
   tileX: number;
   tileY: number;
-  footprint: 1 | 2 | 3;
+  footprint: 1 | 2 | 3 | 4;
   radius: number;
   hp: number;
   maxHp: number;
@@ -226,6 +228,7 @@ export interface FactionRuntime {
   techModifiers: TechModifiers;
   economyFlow: FactionEconomyFlow;
   flowAccumulator: FactionFlowAccumulator;
+  tradeVolumeGold: number;
 }
 
 export interface MoveOrderMarker {
@@ -238,6 +241,27 @@ export interface MoveOrderMarker {
 }
 
 export type MatchResult = 'victory' | 'defeat' | null;
+export type VictoryRouteId = 'wonder' | 'economic' | 'diplomatic' | 'military';
+
+export interface VictoryRequirementItem {
+  label: string;
+  met: boolean;
+  detail: string;
+}
+
+export interface VictoryRouteProgress {
+  id: VictoryRouteId;
+  label: string;
+  shortLabel: string;
+  progress: number; // 0..1
+  achieved: boolean;
+  statusText: string;
+  requirements: VictoryRequirementItem[];
+}
+
+export const ECONOMIC_VICTORY_GOLD = 2500;
+export const ECONOMIC_VICTORY_HAPPINESS = 80;
+export const ECONOMIC_VICTORY_TRADE_VOLUME = 1800;
 
 export interface FactionMatchStats {
   kills: number;
@@ -284,6 +308,8 @@ export interface GameWorldState extends WorldState {
   market: WorldMarketState;
   diplomacy: DiplomacyWorldState;
   matchResult: MatchResult;
+  victoryRoute: VictoryRouteId | null;
+  endlessMode: boolean;
   matchEndedAt: number | null;
 }
 
@@ -354,6 +380,10 @@ export interface HudFactionSummary {
   unitsTrained: number;
   buildingsBuilt: number;
   buildingsDestroyed: number;
+  gold: number;
+  happiness: number;
+  tradeVolumeGold: number;
+  hasMonument: boolean;
 }
 
 export interface HudSnapshot {
@@ -391,6 +421,10 @@ export interface HudSnapshot {
   marketAccess: MarketTradeAccess;
   diplomacy: HudDiplomacySnapshot;
   matchResult: MatchResult;
+  victoryRoute: VictoryRouteId | null;
+  endlessMode: boolean;
+  victoryProgress: VictoryRouteProgress[];
+  tradeVolumeGold: number;
   matchEndedAt: number | null;
   factionSummaries: Record<string, HudFactionSummary>;
 }
@@ -479,6 +513,7 @@ export function createWorldState(participants: MatchParticipant[]): GameWorldSta
       techModifiers: createDefaultTechModifiers(),
       economyFlow: createDefaultEconomyFlow(),
       flowAccumulator: createDefaultFlowAccumulator(),
+      tradeVolumeGold: 0,
     };
 
     // Place starting Town Hall (Nexus) and mark 3x3 tile footprint blocked
@@ -674,6 +709,8 @@ export function createWorldState(participants: MatchParticipant[]): GameWorldSta
     market: createInitialMarketState(map),
     diplomacy: createInitialDiplomacyState(participants),
     matchResult: null,
+    victoryRoute: null,
+    endlessMode: false,
     matchEndedAt: null,
   };
 
@@ -695,18 +732,235 @@ export function hasVitalBuildings(state: GameWorldState, factionId: string): boo
   return false;
 }
 
+export function computeVictoryProgress(state: GameWorldState): VictoryRouteProgress[] {
+  const playerId = state.playerFactionId;
+  const rt = state.factionRuntime[playerId];
+  const age = rt?.age ?? 1;
+  const gold = Math.floor(rt?.resources.gold ?? 0);
+  const happiness = Math.round(rt?.happiness ?? 0);
+  const tradeVol = Math.floor(rt?.tradeVolumeGold ?? 0);
+
+  const rivals = state.factions.filter((f) => !f.isPlayer);
+  const livingRivals = rivals.filter((f) => hasVitalBuildings(state, f.id));
+  const defeatedRivals = rivals.length - livingRivals.length;
+
+  // 1. Architecturaal Wonder (Tijdperk V DNA-Monument voltooien)
+  const playerMonument = state.buildings.find(
+    (b) => b.factionId === playerId && b.buildingClass === 'monument' && b.hp > 0
+  );
+  const monumentCompleted = Boolean(playerMonument?.isConstructed);
+  const wonderProgress = monumentCompleted
+    ? 1
+    : Math.min(
+        0.99,
+        ((age - 1) / 4) * 0.5 +
+          (playerMonument ? 0.15 + playerMonument.buildProgress * 0.35 : 0)
+      );
+
+  const wonderRoute: VictoryRouteProgress = {
+    id: 'wonder',
+    label: 'Architecturaal Wonder',
+    shortLabel: 'Wonder',
+    progress: Number(wonderProgress.toFixed(3)),
+    achieved: monumentCompleted,
+    statusText: monumentCompleted
+      ? 'DNA-Wereldwonder voltooid!'
+      : playerMonument
+      ? `In aanbouw (${Math.round(playerMonument.buildProgress * 100)}%)`
+      : age >= 5
+      ? 'Tijdperk V bereikt · Plaats 4×4 Monument'
+      : `Tijdperk ${age}/5 · Ontgrendel in T5`,
+    requirements: [
+      { label: 'Bereik Tijdperk V', met: age >= 5, detail: `Tijdperk ${age}/5` },
+      {
+        label: 'Voltooi 4×4 DNA-Wereldwonder',
+        met: monumentCompleted,
+        detail: monumentCompleted
+          ? 'Voltooid'
+          : playerMonument
+          ? `${Math.round(playerMonument.buildProgress * 100)}% gebouwd`
+          : 'Nog niet geplaatst',
+      },
+    ],
+  };
+
+  // 2. Economische Hegemonie (Tijdperk V + hoge tevredenheid + rijke schatkist + dominante handelsomzet)
+  let maxRivalTrade = 0;
+  for (const r of livingRivals) {
+    const rTrade = Math.floor(state.factionRuntime[r.id]?.tradeVolumeGold ?? 0);
+    if (rTrade > maxRivalTrade) maxRivalTrade = rTrade;
+  }
+  const tradeTarget = Math.max(ECONOMIC_VICTORY_TRADE_VOLUME, maxRivalTrade);
+  const econAgeMet = age >= 5;
+  const econHappyMet = happiness >= ECONOMIC_VICTORY_HAPPINESS;
+  const econGoldMet = gold >= ECONOMIC_VICTORY_GOLD;
+  const econTradeMet = tradeVol >= ECONOMIC_VICTORY_TRADE_VOLUME && tradeVol >= maxRivalTrade;
+  const econAchieved = econAgeMet && econHappyMet && econGoldMet && econTradeMet;
+
+  const econProgress = econAchieved
+    ? 1
+    : Math.min(
+        0.99,
+        ((age - 1) / 4 +
+          Math.min(1, happiness / ECONOMIC_VICTORY_HAPPINESS) +
+          Math.min(1, gold / ECONOMIC_VICTORY_GOLD) +
+          Math.min(1, tradeVol / Math.max(1, tradeTarget))) /
+          4
+      );
+
+  const economicRoute: VictoryRouteProgress = {
+    id: 'economic',
+    label: 'Economische Hegemonie',
+    shortLabel: 'Economie',
+    progress: Number(econProgress.toFixed(3)),
+    achieved: econAchieved,
+    statusText: econAchieved
+      ? 'Wereldmarkt gedomineerd!'
+      : `T${age}/5 · ${happiness}% Tevr · ${gold}/${ECONOMIC_VICTORY_GOLD} G · ${tradeVol}/${tradeTarget} Omzet`,
+    requirements: [
+      { label: 'Tijdperk V', met: econAgeMet, detail: `T${age}/5` },
+      {
+        label: `Tevredenheid ≥ ${ECONOMIC_VICTORY_HAPPINESS}%`,
+        met: econHappyMet,
+        detail: `${happiness}%`,
+      },
+      {
+        label: `Schatkist ≥ ${ECONOMIC_VICTORY_GOLD} Goud`,
+        met: econGoldMet,
+        detail: `${gold} G`,
+      },
+      {
+        label: `Dominante handelsomzet (≥ ${ECONOMIC_VICTORY_TRADE_VOLUME} G & #1)`,
+        met: econTradeMet,
+        detail: `${tradeVol} G (Top rivaal: ${maxRivalTrade} G)`,
+      },
+    ],
+  };
+
+  // 3. Diplomatieke Harmonie (Alliantie + Wetenschapsverdrag met alle overlevende volkeren)
+  let alliedCount = 0;
+  let scienceCount = 0;
+  let dipProgressSum = 0;
+  for (const r of livingRivals) {
+    const rel = getRelation(state, playerId, r.id);
+    if (!rel) continue;
+    const isAllied = !rel.atWar && rel.treaties.alliance;
+    const hasScience = !rel.atWar && rel.treaties.science;
+    if (isAllied) alliedCount++;
+    if (hasScience) scienceCount++;
+
+    const scoreNorm = Math.max(0, Math.min(1, (rel.score + 20) / 95));
+    const allyPart = isAllied ? 0.5 : scoreNorm * 0.34;
+    const sciPart = hasScience ? 0.5 : scoreNorm * 0.28;
+    dipProgressSum += allyPart + sciPart;
+  }
+
+  const dipAchieved =
+    livingRivals.length > 0 &&
+    alliedCount === livingRivals.length &&
+    scienceCount === livingRivals.length;
+  const dipProgress = dipAchieved
+    ? 1
+    : livingRivals.length > 0
+    ? Math.min(0.99, dipProgressSum / livingRivals.length)
+    : 0;
+
+  const diplomaticRoute: VictoryRouteProgress = {
+    id: 'diplomatic',
+    label: 'Diplomatieke Harmonie',
+    shortLabel: 'Diplomatie',
+    progress: Number(dipProgress.toFixed(3)),
+    achieved: dipAchieved,
+    statusText: dipAchieved
+      ? 'Volledige harmonie bezegeld!'
+      : livingRivals.length === 0
+      ? 'Geen overlevende volkeren meer'
+      : `Alliantie ${alliedCount}/${livingRivals.length} · Wetenschap ${scienceCount}/${livingRivals.length}`,
+    requirements: [
+      {
+        label: 'Alliantie met alle overlevende volkeren',
+        met: livingRivals.length > 0 && alliedCount === livingRivals.length,
+        detail: `${alliedCount}/${livingRivals.length}`,
+      },
+      {
+        label: 'Wetenschapsverdrag met alle overlevende volkeren',
+        met: livingRivals.length > 0 && scienceCount === livingRivals.length,
+        detail: `${scienceCount}/${livingRivals.length}`,
+      },
+    ],
+  };
+
+  // 4. Militaire Verovering (Vernietig de vitale centra van rivalen waarmee je in oorlog bent)
+  const warringLiving = livingRivals.filter((r) => areFactionsAtWar(state, playerId, r.id));
+  const allLivingAllied =
+    livingRivals.length > 0 && livingRivals.every((r) => areFactionsAllied(state, playerId, r.id));
+  const militaryAchieved =
+    rivals.length > 0 &&
+    (livingRivals.length === 0 || (defeatedRivals >= 1 && warringLiving.length === 0 && allLivingAllied));
+  const militaryProgress = militaryAchieved
+    ? 1
+    : rivals.length > 0
+    ? Math.min(0.99, defeatedRivals / rivals.length)
+    : 0;
+
+  const militaryRoute: VictoryRouteProgress = {
+    id: 'military',
+    label: 'Militaire Verovering',
+    shortLabel: 'Verovering',
+    progress: Number(militaryProgress.toFixed(3)),
+    achieved: militaryAchieved,
+    statusText: militaryAchieved
+      ? 'Alle vijandelijke centra veroverd!'
+      : `${defeatedRivals}/${rivals.length} rivalen verslagen · ${warringLiving.length} in oorlog`,
+    requirements: [
+      {
+        label: 'Vernietig vitale centra (Stadhuis, Kazerne, Fort)',
+        met: militaryAchieved,
+        detail: `${defeatedRivals}/${rivals.length} rivalen uitgeschakeld`,
+      },
+      {
+        label: 'Actieve oorlogen',
+        met: militaryAchieved,
+        detail:
+          warringLiving.length > 0
+            ? `${warringLiving.length} lopend conflict`
+            : 'Verklaar oorlog via Diplomatie (D)',
+      },
+    ],
+  };
+
+  return [wonderRoute, economicRoute, diplomaticRoute, militaryRoute];
+}
+
+export function enableEndlessMode(state: GameWorldState): void {
+  state.endlessMode = true;
+  state.matchResult = null;
+  state.matchEndedAt = null;
+  if (state.gameSpeed === 0) {
+    state.gameSpeed = 1;
+  }
+  updateFogOfWar(state);
+  state.mutationToast = {
+    age: state.factionRuntime[state.playerFactionId]?.age ?? 5,
+    title: 'Vrij Doorspelen · Endless Citybuilder',
+    detail: 'De simulatie loopt vrij door — bouw je metropool, handel en DNA-imperium verder uit.',
+    remaining: 5.5,
+  };
+}
+
 export function checkMatchOutcome(state: GameWorldState): boolean {
   if (state.matchResult !== null) return false;
 
   const playerAlive = hasVitalBuildings(state, state.playerFactionId);
   if (!playerAlive) {
     state.matchResult = 'defeat';
-  } else {
-    const anyEnemyAlive = state.factions.some(
-      (f) => !f.isPlayer && hasVitalBuildings(state, f.id)
-    );
-    if (!anyEnemyAlive) {
+    state.victoryRoute = null;
+  } else if (!state.endlessMode) {
+    const routes = computeVictoryProgress(state);
+    const achieved = routes.find((r) => r.achieved);
+    if (achieved) {
       state.matchResult = 'victory';
+      state.victoryRoute = achieved.id;
     }
   }
 
@@ -1093,6 +1347,12 @@ export function createHudSnapshot(state: GameWorldState, zoom: number): HudSnaps
       unitsTrained: stats?.unitsTrained ?? 0,
       buildingsBuilt: stats?.buildingsBuilt ?? 0,
       buildingsDestroyed: stats?.buildingsDestroyed ?? 0,
+      gold: Math.floor(fRuntime?.resources.gold ?? 0),
+      happiness: Math.round(fRuntime?.happiness ?? 72),
+      tradeVolumeGold: Math.floor(fRuntime?.tradeVolumeGold ?? 0),
+      hasMonument: state.buildings.some(
+        (b) => b.factionId === f.id && b.buildingClass === 'monument' && b.isConstructed && b.hp > 0
+      ),
     };
   }
 
@@ -1152,6 +1412,10 @@ export function createHudSnapshot(state: GameWorldState, zoom: number): HudSnaps
     marketAccess: getFactionMarketAccess(state, player.id),
     diplomacy: createHudDiplomacySnapshot(state),
     matchResult: state.matchResult,
+    victoryRoute: state.victoryRoute,
+    endlessMode: state.endlessMode,
+    victoryProgress: computeVictoryProgress(state),
+    tradeVolumeGold: Math.floor(runtime.tradeVolumeGold),
     matchEndedAt: state.matchEndedAt,
     factionSummaries,
   };

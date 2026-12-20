@@ -93,6 +93,23 @@ export interface TributeDemand {
   reason: string;
 }
 
+export type DiplomaticProposalKind = 'trade_treaty' | 'science_treaty' | 'border_warning';
+
+export interface DiplomaticProposal {
+  id: number;
+  kind: DiplomaticProposalKind;
+  fromFactionId: string;
+  fromFactionName: string;
+  fromTeamColor: string;
+  title: string;
+  message: string;
+  goldCost: number;
+  acceptLabel: string;
+  declineLabel: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
 export interface DiplomaticRelationState {
   factionA: string;
   factionB: string;
@@ -156,12 +173,14 @@ export interface DiplomacyWorldState {
   relations: Record<string, DiplomaticRelationState>;
   caravans: TradeCaravanEntity[];
   pendingTributes: TributeDemand[];
+  pendingProposals: DiplomaticProposal[];
   activeToast: DiplomacyToast | null;
   toastQueue: DiplomacyToast[];
   evalTimer: number;
   caravanDispatchTimer: number;
   nextCaravanId: number;
   nextTributeId: number;
+  nextProposalId: number;
   nextToastId: number;
 }
 
@@ -215,11 +234,13 @@ export interface HudDiplomacyFactionEntry {
   adoptedPatent: AdoptedGuestPatent | null;
   availablePatents: HudPartnerPatentOption[];
   pendingTribute: TributeDemand | null;
+  pendingProposal: DiplomaticProposal | null;
 }
 
 export interface HudDiplomacySnapshot {
   factions: HudDiplomacyFactionEntry[];
   pendingTributes: TributeDemand[];
+  pendingProposals: DiplomaticProposal[];
   activeToast: DiplomacyToast | null;
   activeWarCount: number;
   activeCaravanCount: number;
@@ -568,12 +589,14 @@ export function createInitialDiplomacyState(
     relations,
     caravans: [],
     pendingTributes: [],
+    pendingProposals: [],
     activeToast: null,
     toastQueue: [],
     evalTimer: 0,
     caravanDispatchTimer: 0,
     nextCaravanId: 1,
     nextTributeId: 1,
+    nextProposalId: 1,
     nextToastId: 1,
   };
 }
@@ -1358,6 +1381,229 @@ export function respondToTributeDemand(
   return { ok: true, message: 'Tribuut geweigerd (-22 relatie)' };
 }
 
+/**
+ * Allows an NPC faction to declare formal war on another faction (player or NPC)
+ * once diplomatic relation drops below its archetype threshold (e.g. Raider < -35).
+ */
+export function declareNpcFactionWar(
+  state: GameWorldState,
+  aggressorId: string,
+  targetId: string,
+  detail: string
+): boolean {
+  if (aggressorId === targetId) return false;
+  const rel = getRelation(state, aggressorId, targetId);
+  const aggressor = state.factions.find((f) => f.id === aggressorId);
+  const target = state.factions.find((f) => f.id === targetId);
+  if (!rel || !aggressor || !target || rel.atWar) return false;
+
+  rel.atWar = true;
+  rel.warDeclaredAt = state.elapsedSeconds;
+  rel.treaties.nonAggression = false;
+  rel.treaties.trade = false;
+  rel.treaties.science = false;
+  rel.treaties.alliance = false;
+  cancelCaravansBetween(state, aggressorId, targetId);
+  recomputeRelationForPair(state, rel);
+  state.fogDirty = true;
+
+  if (targetId === state.playerFactionId || aggressorId === state.playerFactionId) {
+    const other = aggressorId === state.playerFactionId ? target : aggressor;
+    pushDiplomacyToast(state, {
+      factionId: other.id,
+      factionName: other.profile.factionName,
+      teamColor: other.teamColor,
+      title: `${other.profile.factionName} verklaart de Oorlog!`,
+      detail,
+      kind: 'war',
+      remaining: 5.5,
+    });
+  }
+  return true;
+}
+
+/**
+ * Dispatches an NPC-initiated diplomatic proposal to the player
+ * (e.g. Trade Treaty from an O-faction, Science Treaty from an A-faction,
+ * or Border Warning from a K/X/V-faction).
+ */
+export function sendNpcDiplomaticProposal(
+  state: GameWorldState,
+  npcFactionId: string,
+  kind: DiplomaticProposalKind
+): boolean {
+  const playerId = state.playerFactionId;
+  if (npcFactionId === playerId) return false;
+
+  const rel = getRelation(state, playerId, npcFactionId);
+  const npc = state.factions.find((f) => f.id === npcFactionId);
+  if (!rel || !npc || rel.atWar) return false;
+
+  // Avoid overlapping proposals or tributes from the same faction
+  if (
+    state.diplomacy.pendingProposals.some((p) => p.fromFactionId === npcFactionId) ||
+    state.diplomacy.pendingTributes.some((t) => t.fromFactionId === npcFactionId)
+  ) {
+    return false;
+  }
+
+  const temp = getDnaTemperament(npc.profile);
+  let title = '';
+  let message = '';
+  let goldCost = 0;
+  let acceptLabel = '';
+  let declineLabel = '';
+  let toastKind: DiplomacyToast['kind'] = 'treaty';
+
+  if (kind === 'trade_treaty') {
+    if (rel.treaties.trade || rel.treaties.embargo) return false;
+    title = `Handelsvoorstel van ${npc.profile.factionName}`;
+    message = `${npc.profile.factionName} (${temp.traitTag}) biedt een kosteloos Handelsverdrag aan om karavaanroutes tussen jullie markten te openen.`;
+    goldCost = 0;
+    acceptLabel = 'Sluit Handelsverdrag (Gratis · +8 relatie)';
+    declineLabel = 'Afwijzen (-4 relatie)';
+    toastKind = 'trade';
+  } else if (kind === 'science_treaty') {
+    if (rel.treaties.science) return false;
+    title = `Wetenschapsvoorstel van ${npc.profile.factionName}`;
+    message = `${npc.profile.factionName} (${temp.traitTag}) stelt een gezamenlijk Wetenschapsverdrag voor met 50% korting voor vreedzame DNA-uitwisseling.`;
+    goldCost = 40;
+    acceptLabel = 'Teken Wetenschapsverdrag (40 G · +8 relatie)';
+    declineLabel = 'Afwijzen (-4 relatie)';
+    toastKind = 'science';
+  } else {
+    if (rel.treaties.alliance) return false;
+    title = `Grenswaarschuwing van ${npc.profile.factionName}`;
+    message = `${npc.profile.factionName} (${temp.traitTag}) waarschuwt voor spanningen langs de grens en eist een duidelijke vredesgarantie.`;
+    goldCost = 30;
+    acceptLabel = 'Respecteer Grenzen (30 G · +12 relatie & 45s rust)';
+    declineLabel = 'Negeer Waarschuwing (-16 relatie)';
+    toastKind = 'tribute';
+  }
+
+  const proposal: DiplomaticProposal = {
+    id: state.diplomacy.nextProposalId++,
+    kind,
+    fromFactionId: npc.id,
+    fromFactionName: npc.profile.factionName,
+    fromTeamColor: npc.teamColor,
+    title,
+    message,
+    goldCost,
+    acceptLabel,
+    declineLabel,
+    createdAt: state.elapsedSeconds,
+    expiresAt: state.elapsedSeconds + 65,
+  };
+
+  state.diplomacy.pendingProposals.push(proposal);
+  pushDiplomacyToast(state, {
+    factionId: npc.id,
+    factionName: npc.profile.factionName,
+    teamColor: npc.teamColor,
+    title,
+    detail: 'Open Diplomatie (D) om dit diplomatieke voorstel te beantwoorden.',
+    kind: toastKind,
+    remaining: 5.5,
+  });
+  return true;
+}
+
+export function respondToDiplomaticProposal(
+  state: GameWorldState,
+  proposalId: number,
+  accept: boolean
+): DiplomaticActionResult {
+  const idx = state.diplomacy.pendingProposals.findIndex((p) => p.id === proposalId);
+  if (idx === -1) return { ok: false, message: 'Voorstel is verlopen' };
+
+  const proposal = state.diplomacy.pendingProposals[idx];
+  const playerId = state.playerFactionId;
+  const rel = getRelation(state, playerId, proposal.fromFactionId);
+  const playerRt = state.factionRuntime[playerId];
+  const npcRt = state.factionRuntime[proposal.fromFactionId];
+  const npc = state.factions.find((f) => f.id === proposal.fromFactionId);
+
+  if (!rel || !playerRt || !npcRt || !npc) {
+    state.diplomacy.pendingProposals.splice(idx, 1);
+    return { ok: false, message: 'Fractie niet gevonden' };
+  }
+
+  if (accept) {
+    if (proposal.goldCost > 0 && playerRt.resources.gold < proposal.goldCost) {
+      return { ok: false, message: `${proposal.goldCost} Goud vereist om te accepteren` };
+    }
+    if (proposal.goldCost > 0) {
+      playerRt.resources.gold -= proposal.goldCost;
+      npcRt.resources.gold += proposal.goldCost;
+    }
+    state.diplomacy.pendingProposals.splice(idx, 1);
+
+    if (proposal.kind === 'trade_treaty') {
+      rel.treaties.trade = true;
+      rel.treaties.embargo = false;
+      rel.actionDelta = clamp(rel.actionDelta + 8, -75, 45);
+      recomputeRelationForPair(state, rel);
+      pushDiplomacyToast(state, {
+        factionId: npc.id,
+        factionName: npc.profile.factionName,
+        teamColor: npc.teamColor,
+        title: `Handelsverdrag getekend met ${npc.profile.factionName}`,
+        detail: 'Karavaanroutes zijn direct geopend (+8 relatie).',
+        kind: 'trade',
+        remaining: 4.0,
+      });
+      return { ok: true, message: 'Handelsverdrag geaccepteerd (+8 relatie)!' };
+    }
+
+    if (proposal.kind === 'science_treaty') {
+      rel.treaties.science = true;
+      rel.scienceDecodeTimer = 0;
+      rel.actionDelta = clamp(rel.actionDelta + 8, -75, 45);
+      recomputeRelationForPair(state, rel);
+      pushDiplomacyToast(state, {
+        factionId: npc.id,
+        factionName: npc.profile.factionName,
+        teamColor: npc.teamColor,
+        title: `Wetenschapsverdrag actief met ${npc.profile.factionName}`,
+        detail: 'Vreedzame DNA-decodering en Gast-Patent ontgrendeld (+8 relatie).',
+        kind: 'science',
+        remaining: 4.5,
+      });
+      return { ok: true, message: 'Wetenschapsverdrag geaccepteerd (+8 relatie)!' };
+    }
+
+    // border_warning accepted
+    rel.actionDelta = clamp(rel.actionDelta + 12, -75, 45);
+    rel.truceUntil = Math.max(rel.truceUntil, state.elapsedSeconds + 45);
+    recomputeRelationForPair(state, rel);
+    pushDiplomacyToast(state, {
+      factionId: npc.id,
+      factionName: npc.profile.factionName,
+      teamColor: npc.teamColor,
+      title: `Grensakkoord met ${npc.profile.factionName}`,
+      detail: 'Grenswaarschuwing gesust · +12 relatie & 45s gegarandeerde rust.',
+      kind: 'peace',
+      remaining: 4.0,
+    });
+    return { ok: true, message: 'Grenswaarschuwing gesust (+12 relatie)' };
+  }
+
+  // Declined
+  state.diplomacy.pendingProposals.splice(idx, 1);
+  const penalty = proposal.kind === 'border_warning' ? -16 : -4;
+  rel.actionDelta = clamp(rel.actionDelta + penalty, -75, 45);
+  recomputeRelationForPair(state, rel);
+
+  return {
+    ok: true,
+    message:
+      proposal.kind === 'border_warning'
+        ? `Grenswaarschuwing genegeerd (${penalty} relatie)`
+        : `Voorstel afgewezen (${penalty} relatie)`,
+  };
+}
+
 export function getAvailablePartnerPatents(
   state: GameWorldState,
   partnerFactionId: string
@@ -1673,6 +1919,8 @@ function settleCaravanArrival(state: GameWorldState, caravan: TradeCaravanEntity
     if (caravan.direction === 'export') {
       partnerRt.resources[caravan.good] += caravan.amount;
       ownerRt.resources.gold += caravan.agreedGold;
+      ownerRt.tradeVolumeGold += caravan.agreedGold;
+      partnerRt.tradeVolumeGold += caravan.agreedGold;
       partnerRt.resources.gold = Math.max(0, partnerRt.resources.gold - Math.floor(caravan.agreedGold * 0.4));
 
       state.combatEffects.push({
@@ -1690,6 +1938,8 @@ function settleCaravanArrival(state: GameWorldState, caravan: TradeCaravanEntity
       partnerRt.resources[caravan.good] = Math.max(0, partnerRt.resources[caravan.good] - delivered);
       partnerRt.resources.gold += caravan.agreedGold;
       ownerRt.resources[caravan.good] += delivered;
+      ownerRt.tradeVolumeGold += caravan.agreedGold;
+      partnerRt.tradeVolumeGold += caravan.agreedGold;
 
       state.combatEffects.push({
         id: state.nextEffectId++,
@@ -1798,6 +2048,18 @@ function stepNpcDiplomaticBehavior(state: GameWorldState): void {
     const t = state.diplomacy.pendingTributes[i];
     if (state.elapsedSeconds >= t.expiresAt) {
       respondToTributeDemand(state, t.id, false);
+    }
+  }
+
+  // Expire unanswered diplomatic proposals
+  for (let i = state.diplomacy.pendingProposals.length - 1; i >= 0; i--) {
+    const p = state.diplomacy.pendingProposals[i];
+    if (state.elapsedSeconds >= p.expiresAt) {
+      if (p.kind === 'border_warning') {
+        respondToDiplomaticProposal(state, p.id, false);
+      } else {
+        state.diplomacy.pendingProposals.splice(i, 1);
+      }
     }
   }
 
@@ -1998,6 +2260,8 @@ export function createHudDiplomacySnapshot(state: GameWorldState): HudDiplomacyS
 
     const pendingTribute =
       state.diplomacy.pendingTributes.find((t) => t.fromFactionId === f.id) ?? null;
+    const pendingProposal =
+      state.diplomacy.pendingProposals.find((p) => p.fromFactionId === f.id) ?? null;
 
     factions.push({
       factionId: f.id,
@@ -2028,12 +2292,14 @@ export function createHudDiplomacySnapshot(state: GameWorldState): HudDiplomacyS
         : null,
       availablePatents: rel.treaties.science ? getAvailablePartnerPatents(state, f.id) : [],
       pendingTribute: pendingTribute ? { ...pendingTribute } : null,
+      pendingProposal: pendingProposal ? { ...pendingProposal } : null,
     });
   }
 
   return {
     factions,
     pendingTributes: state.diplomacy.pendingTributes.map((t) => ({ ...t })),
+    pendingProposals: state.diplomacy.pendingProposals.map((p) => ({ ...p })),
     activeToast: state.diplomacy.activeToast ? { ...state.diplomacy.activeToast } : null,
     activeWarCount,
     activeCaravanCount: state.diplomacy.caravans.length,

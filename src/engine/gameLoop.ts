@@ -114,6 +114,7 @@ interface BuildingTrackSnapshot {
 }
 
 function getBuildingDrawSize(buildingClass: BuildingClass): number {
+  if (buildingClass === 'monument') return 178;
   if (buildingClass === 'nexus' || buildingClass === 'fort') return 126;
   if (buildingClass === 'market' || buildingClass === 'foundry') return 118;
   if (buildingClass === 'road') return 48;
@@ -1231,6 +1232,24 @@ export function startGameLoop(
       if (b.x < viewMinX || b.x > viewMaxX || b.y < viewMinY || b.y > viewMaxY) continue;
       const fog = state.fogGrid[b.tileY * state.mapWidth + b.tileX];
       if (b.factionId !== state.playerFactionId && fog !== FogState.Visible) continue;
+      if (b.isConstructed && b.buildingClass === 'monument' && particles.length < 180) {
+        const glowColor = factionById.get(b.factionId)?.profile.morphology.glowColor ?? '#38BDF8';
+        if (Math.random() < 0.72) {
+          const ang = Math.random() * Math.PI * 2;
+          const dist = 10 + Math.random() * 44;
+          particles.push({
+            kind: 'energy',
+            x: b.x + Math.cos(ang) * dist,
+            y: b.y + Math.sin(ang) * dist * 0.55 - 12,
+            vx: (Math.random() - 0.5) * 6,
+            vy: -24 - Math.random() * 20,
+            age: 0,
+            duration: 1.5 + Math.random() * 0.9,
+            size: 2.6 + Math.random() * 2.2,
+            color: glowColor,
+          });
+        }
+      }
 
       if (!b.isConstructed) {
         // Welding sparks & rising dust clouds while workers are actively constructing
@@ -1675,6 +1694,26 @@ export function startGameLoop(
         if (!b.isConstructed) {
           const faction = factionById.get(b.factionId);
           drawConstructionGroundPad(ctx, b, faction?.profile.dominantBase ?? 'F');
+        } else if (b.buildingClass === 'monument') {
+          const faction = factionById.get(b.factionId);
+          const glowCol = faction?.profile.morphology.glowColor ?? '#E5B869';
+          const pulse = 0.5 + 0.5 * Math.sin(state.elapsedSeconds * 2.6);
+          ctx.save();
+          ctx.strokeStyle = glowCol;
+          ctx.globalAlpha = 0.28 + pulse * 0.3;
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.ellipse(
+            b.x,
+            b.y + 4,
+            b.radius + 16 + pulse * 8,
+            (b.radius + 16 + pulse * 8) * OBLIQUE_Y,
+            0,
+            0,
+            Math.PI * 2
+          );
+          ctx.stroke();
+          ctx.restore();
         }
         if (b.selected) {
           ctx.save();

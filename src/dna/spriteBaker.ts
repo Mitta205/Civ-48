@@ -1458,7 +1458,9 @@ export function drawBuilding25D(
 
   // Ground shadow
   const footprintR =
-    buildingClass === 'nexus'
+    buildingClass === 'monument'
+      ? 47 * u
+      : buildingClass === 'nexus'
       ? 42 * u
       : buildingClass === 'fort' || buildingClass === 'market' || buildingClass === 'foundry'
       ? 39 * u
@@ -1467,7 +1469,14 @@ export function drawBuilding25D(
       : buildingClass === 'house'
       ? 28 * u
       : 31 * u;
-  const shadowH = buildingClass === 'tower' ? 54 * u : buildingClass === 'nexus' ? 46 * u : 34 * u;
+  const shadowH =
+    buildingClass === 'monument'
+      ? 68 * u
+      : buildingClass === 'tower'
+      ? 54 * u
+      : buildingClass === 'nexus'
+      ? 46 * u
+      : 34 * u;
   drawGroundShadow(ctx, cx, cy, footprintR, footprintR * 0.72, shadowH, { opacity: 0.44 });
 
   // Era-specific ground foundation pad
@@ -1488,6 +1497,181 @@ export function drawBuilding25D(
       topScale: 0.96,
       outlineWidth: 1.0,
     });
+  }
+
+  // ---- MONUMENT (Tijdperk V Genetisch Wereldwonder · 4x4 DNA-Meesterwerk) ----
+  if (buildingClass === 'monument') {
+    const morph = profile.morphology;
+    const dom = profile.dominantBase;
+    const sec = profile.secondaryBase;
+    const latentList = profile.ages[5]?.awakenedLatentBases ?? [];
+    const primaryGlow = morph.glowColor || st.glow;
+    const secPalette = makePalette(morph.secondaryColor || st.accent, primaryGlow);
+    const glowPal = makePalette(primaryGlow, '#FFFFFF');
+    const accentPal = makePalette(morph.accentColor || st.accent, '#FFFFFF');
+
+    // Derive deterministic base-hue colors for the 4 chromosome beacon nodes
+    const baseHue: Record<string, string> = {
+      F: '#CBD5E1',
+      V: '#34D399',
+      A: '#38BDF8',
+      K: '#FBBF24',
+      S: '#818CF8',
+      X: '#FB7185',
+      O: '#2DD4BF',
+      N: '#A78BFA',
+    };
+    const chrBases = profile.chromosomes.map((chr) => chr[0]?.dominantBase ?? dom);
+
+    // 1. Radiant DNA ground aura halo
+    ctx.save();
+    const auraGrad = ctx.createRadialGradient(cx, cy - 12 * u, 6 * u, cx, cy - 8 * u, 50 * u);
+    auraGrad.addColorStop(0, withAlpha(primaryGlow, 0.36));
+    auraGrad.addColorStop(0.55, withAlpha(baseHue[sec] ?? st.accent, 0.16));
+    auraGrad.addColorStop(1, withAlpha(primaryGlow, 0));
+    ctx.fillStyle = auraGrad;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy - 4 * u, 50 * u, 36 * u, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // 2. Monumental 4x4 stepped plinth (sides shaped by symmetryScore & dominantBase)
+    const plinthSides =
+      dom === 'S' || dom === 'O' ? 8 : dom === 'A' || dom === 'V' ? 6 : dom === 'X' ? 5 : 4;
+    const plinthRot = plinthSides === 4 ? Math.PI / 4 : Math.PI / plinthSides;
+    const plinthLower = makeRegularPoly(plinthSides, 44 * u);
+    drawExtrudedPolygon(ctx, plinthLower, 4 * u, 13 * u, plinthRot, stonePal, cx, cy, {
+      topScale: 0.94,
+      outlineWidth: 1.15,
+    });
+    overlayTexturedIsoBox(ctx, plinthLower, cx, cy, 4 * u, 13 * u, wallPattern, 0.62, plinthRot);
+
+    const plinthUpper = makeRegularPoly(plinthSides, 34 * u);
+    drawExtrudedPolygon(ctx, plinthUpper, 13 * u, 21 * u, plinthRot, metalPal, cx, cy, {
+      topScale: 0.9,
+      outlineWidth: 1.05,
+    });
+    overlayTexturedIsoBox(ctx, plinthUpper, cx, cy, 13 * u, 21 * u, roofPattern, 0.55, plinthRot);
+
+    // 3. Four Chromosome Corner Pylons (each crowned with that chromosome's dominant gene light)
+    const pillarOffsets: Array<[number, number]> = [
+      [-26, -9],
+      [26, -9],
+      [-22, 11],
+      [22, 11],
+    ];
+    for (let i = 0; i < 4; i++) {
+      const [px, py] = pillarOffsets[i];
+      const geneCol = baseHue[chrBases[i]] ?? primaryGlow;
+      const pylonH = 28 * u + (i % 2 === 0 ? 4 * u : 0) + (profile.triplets.length > i ? 4 * u : 0);
+      drawIsoCylinder(ctx, 0, 0, 5.2 * u, 10 * u, pylonH, 0, secPalette, cx + px * u, cy + py * u, {
+        topRadius: 3.6 * u,
+      });
+      ctx.save();
+      ctx.fillStyle = geneCol;
+      ctx.shadowColor = geneCol;
+      ctx.shadowBlur = 7 * u;
+      ctx.beginPath();
+      ctx.arc(cx + px * u, cy + py * u - pylonH - 2 * u, 3.1 * u, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 4. Central Monument Masterpiece — unique architecture driven by dominantBase + secondaryBase
+    if (dom === 'V') {
+      // Solarpunk Bio-Arboretum Dome + Living Root Spires
+      drawIsoCylinder(ctx, 0, 0, 23 * u, 20 * u, 36 * u, 0, makePalette(st.accent, primaryGlow), cx, cy, {
+        topRadius: 21 * u,
+      });
+      ctx.save();
+      const domeGrad = ctx.createRadialGradient(cx - 5 * u, cy - 48 * u, 3 * u, cx, cy - 38 * u, 26 * u);
+      domeGrad.addColorStop(0, '#ECFDF5');
+      domeGrad.addColorStop(0.45, withAlpha(primaryGlow, 0.85));
+      domeGrad.addColorStop(1, withAlpha('#065F46', 0.92));
+      ctx.fillStyle = domeGrad;
+      ctx.beginPath();
+      ctx.arc(cx, cy - 36 * u, 22 * u, Math.PI, 0);
+      ctx.ellipse(cx, cy - 36 * u, 22 * u, 11 * u, 0, 0, Math.PI);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = withAlpha('#A7F3D0', 0.85);
+      ctx.lineWidth = 1.4 * u;
+      ctx.stroke();
+      ctx.restore();
+      drawIsoSpire(ctx, makeRegularPoly(6, 7 * u), 52 * u, 0, 0, 74 * u, 0, glowPal, cx, cy);
+    } else if (dom === 'A') {
+      // Aether-Kathedraal: Levitating Crystalline Prism + Twin Harmonic Halos
+      const corePrism = makeRegularPoly(6, 18 * u);
+      drawExtrudedPolygon(ctx, corePrism, 21 * u, 44 * u, Math.PI / 6, accentPal, cx, cy, {
+        topScale: 0.72,
+      });
+      drawIsoSpire(ctx, makeRegularPoly(6, 13 * u), 44 * u, 0, 0, 78 * u, Math.PI / 6, glowPal, cx, cy);
+      drawIsoRing(ctx, 0, 0, 27 * u, 40 * u, 0, primaryGlow, 2.5 * u, cx, cy);
+      drawIsoRing(ctx, 0, 0, 19 * u, 56 * u, 0, baseHue[sec] ?? '#FFFFFF', 2.0 * u, cx, cy);
+    } else if (dom === 'F') {
+      // Ferro-Monoliet: Twin Armored Buttresses + Forged Crown Core
+      const body = makeRectPoly(32 * u, 28 * u);
+      drawExtrudedPolygon(ctx, body, 20 * u, 52 * u, Math.PI / 4, metalPal, cx, cy, { topScale: 0.76 });
+      overlayTexturedIsoBox(ctx, body, cx, cy, 20 * u, 52 * u, wallPattern, 0.72, Math.PI / 4);
+      const crown = makeRectPoly(22 * u, 22 * u);
+      drawExtrudedPolygon(ctx, crown, 52 * u, 64 * u, Math.PI / 4, teamPal, cx, cy, { topScale: 0.85 });
+      drawIsoSpire(ctx, makeRegularPoly(4, 11 * u), 64 * u, 0, 0, 79 * u, Math.PI / 4, glowPal, cx, cy);
+    } else if (dom === 'K') {
+      // Kinetisch Pantéon: Swept Hyper-Spires + Velocity Energy Arcs
+      const core = makeRegularPoly(4, 21 * u);
+      drawExtrudedPolygon(ctx, core, 20 * u, 40 * u, Math.PI / 4, roofPal, cx, cy, { topScale: 0.68 });
+      drawIsoSpire(ctx, makeRegularPoly(4, 15 * u), 40 * u, 0, 0, 80 * u, Math.PI / 4, accentPal, cx, cy);
+      drawIsoSpire(ctx, makeRegularPoly(3, 9 * u), 24 * u, -14 * u, 0, 56 * u, 0, teamPal, cx, cy);
+      drawIsoSpire(ctx, makeRegularPoly(3, 9 * u), 24 * u, 14 * u, 0, 56 * u, Math.PI, teamPal, cx, cy);
+    } else if (dom === 'S') {
+      // Symmetrie-Citadel: Stepped Octagonal Ziggurat + Golden Colonnade Dome
+      const tier2 = makeRegularPoly(8, 25 * u);
+      drawExtrudedPolygon(ctx, tier2, 21 * u, 36 * u, Math.PI / 8, stonePal, cx, cy, { topScale: 0.88 });
+      const tier3 = makeRegularPoly(8, 18 * u);
+      drawExtrudedPolygon(ctx, tier3, 36 * u, 51 * u, Math.PI / 8, roofPal, cx, cy, { topScale: 0.84 });
+      overlayTexturedIsoBox(ctx, tier3, cx, cy, 36 * u, 51 * u, roofPattern, 0.7, Math.PI / 8);
+      drawIsoSpire(ctx, makeRegularPoly(8, 13 * u), 51 * u, 0, 0, 74 * u, Math.PI / 8, glowPal, cx, cy);
+    } else if (dom === 'X') {
+      // Mutagene Obelisk: Jagged Asymmetric Shard Cluster + Glowing Fracture Core
+      drawIsoSpire(ctx, makeRegularPoly(5, 19 * u), 20 * u, 0, 0, 80 * u, 0.35, accentPal, cx, cy);
+      drawIsoSpire(ctx, makeRegularPoly(3, 12 * u), 18 * u, -12 * u, 4 * u, 58 * u, 0.7, teamPal, cx, cy);
+      drawIsoSpire(ctx, makeRegularPoly(3, 11 * u), 18 * u, 13 * u, -3 * u, 62 * u, -0.5, glowPal, cx, cy);
+    } else if (dom === 'O') {
+      // Gouden Beurskoepel: Grand Gilded Mercantile Sanctuary + Copper Compass Crown
+      drawIsoCylinder(ctx, 0, 0, 24 * u, 20 * u, 42 * u, 0, stonePal, cx, cy, { topRadius: 22 * u });
+      drawIsoCylinder(ctx, 0, 0, 20 * u, 42 * u, 54 * u, 0, makePalette('#E5B869', '#FEF08A'), cx, cy, {
+        topRadius: 12 * u,
+      });
+      drawIsoSpire(ctx, makeRegularPoly(8, 12 * u), 54 * u, 0, 0, 75 * u, 0, glowPal, cx, cy);
+      drawIsoRing(ctx, 0, 0, 28 * u, 42 * u, 0, '#F5D692', 2.4 * u, cx, cy);
+    } else {
+      // Nox-Sterrenwacht: Obsidian Twilight Observatory + Eclipsed Ring
+      const obs = makeRegularPoly(6, 21 * u);
+      drawExtrudedPolygon(ctx, obs, 20 * u, 48 * u, 0, makePalette('#1E1B4B', primaryGlow), cx, cy, {
+        topScale: 0.78,
+      });
+      drawIsoSpire(ctx, makeRegularPoly(6, 12 * u), 48 * u, 0, 0, 77 * u, 0, accentPal, cx, cy);
+      drawIsoRing(ctx, 0, 0, 24 * u, 54 * u, 0, primaryGlow, 2.6 * u, cx, cy);
+    }
+
+    // 5. Full-DNA Double-Helix Harmonic Rings & Crown Beacon (reflects Pos2 latent genes)
+    const latentCol = baseHue[latentList[0] ?? sec] ?? primaryGlow;
+    drawIsoRing(ctx, 0, 0, 32 * u, 24 * u, 0, withAlpha(primaryGlow, 0.9), 2.1 * u, cx, cy);
+    drawIsoRing(ctx, 0, 0, 22 * u, 46 * u, 0, withAlpha(latentCol, 0.85), 1.8 * u, cx, cy);
+
+    // Radiant Apex DNA Star at the summit
+    ctx.save();
+    const peakY = cy - 77 * u;
+    const starGrad = ctx.createRadialGradient(cx, peakY, 1.5 * u, cx, peakY, 13 * u);
+    starGrad.addColorStop(0, '#FFFFFF');
+    starGrad.addColorStop(0.38, primaryGlow);
+    starGrad.addColorStop(1, withAlpha(primaryGlow, 0));
+    ctx.fillStyle = starGrad;
+    ctx.beginPath();
+    ctx.arc(cx, peakY, 13 * u, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    return;
   }
 
   // ---- NEXUS (Stadhuis / Hoofdgebouw) ----

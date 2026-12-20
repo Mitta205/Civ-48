@@ -474,6 +474,7 @@ export function executeSpotTrade(
 
     runtime.resources.gold -= totalCost;
     runtime.resources[good] += amount;
+    runtime.tradeVolumeGold += totalCost;
 
     // Buying nudges market price upward (larger buys have stronger impact)
     const pressureStep = (amount / 100) * 0.085;
@@ -520,6 +521,7 @@ export function executeSpotTrade(
   const totalPayout = Math.max(1, Math.floor(sellUnitPrice * amount));
   runtime.resources[good] -= amount;
   runtime.resources.gold += totalPayout;
+  runtime.tradeVolumeGold += totalPayout;
 
   // Selling temporarily depresses market price (large dumps push harder)
   const pressureStep = (amount / 100) * (amount >= 100 ? 0.12 : 0.085);
