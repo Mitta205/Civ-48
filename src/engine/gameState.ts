@@ -1,11 +1,20 @@
 import {
   AgeTier,
   BuildingClass,
+  GameSpeed,
   MatchParticipant,
   ResourceCost,
+  ResourcePool,
   UnitClass,
   WorldState,
 } from '../dna/genomeTypes';
+import {
+  FactionTechTree,
+  TechBranchId,
+  TechModifiers,
+  createDefaultTechModifiers,
+  generateFactionTechTree,
+} from '../dna/techTreeGenerator';
 import {
   GameMap,
   ResourceKind,
@@ -17,6 +26,25 @@ import {
 } from './mapGen';
 import { SpatialHash } from './spatialHash';
 import { MovableUnit, computeFormationTargets, findPathAStar } from './pathfinding';
+import {
+  FactionEconomyFlow,
+  FactionFlowAccumulator,
+  MarketTradeAccess,
+  WorldMarketState,
+  cloneMarketState,
+  createDefaultEconomyFlow,
+  createDefaultFlowAccumulator,
+  createInitialMarketState,
+  getFactionMarketAccess,
+} from './marketSim';
+import {
+  AdoptedGuestPatent,
+  DiplomacyWorldState,
+  HudDiplomacySnapshot,
+  areFactionsAllied,
+  createHudDiplomacySnapshot,
+  createInitialDiplomacyState,
+} from './diplomacyAndTrade';
 
 export enum FogState {
   Unexplored = 0,
@@ -153,7 +181,7 @@ export interface BuildingEntity {
   y: number;
   tileX: number;
   tileY: number;
-  footprint: 2 | 3;
+  footprint: 1 | 2 | 3;
   radius: number;
   hp: number;
   maxHp: number;
@@ -168,15 +196,36 @@ export interface BuildingEntity {
   attackCooldown: number;
   attackTargetId: number | null;
   hitFlash: number;
+  // Anno citybuilder, housing evolution, building tier & doctrine state
+  houseTier: 1 | 2 | 3;
+  buildingLevel: 1 | 2 | 3;
+  doctrine: 'A' | 'B';
+  nearbyHouses: number;
+  upgradeProgress: number;
+  needsMet: boolean;
+  hasMarketAura: boolean;
+  hasSchoolAura: boolean;
+  productionTimer: number;
+  isOperating: boolean;
+  efficiency: number;
+  taxPerSec: number;
 }
 
 export interface FactionRuntime {
   id: string;
   age: AgeTier;
-  resources: ResourceCost;
+  resources: ResourcePool;
+  happiness: number; // 0..100
   popUsed: number;
   popCap: number;
   ageUpgrade: AgeUpgradeTask | null;
+  knowledgePerSec: number;
+  techTree: FactionTechTree;
+  researchedTechs: Record<string, TechBranchId>;
+  guestPatents: AdoptedGuestPatent[];
+  techModifiers: TechModifiers;
+  economyFlow: FactionEconomyFlow;
+  flowAccumulator: FactionFlowAccumulator;
 }
 
 export interface MoveOrderMarker {
@@ -231,6 +280,9 @@ export interface GameWorldState extends WorldState {
   mutationToast: MutationToast | null;
   decodeToast: DecodeToast | null;
   decodeToastQueue: DecodeToast[];
+  gameSpeed: GameSpeed;
+  market: WorldMarketState;
+  diplomacy: DiplomacyWorldState;
   matchResult: MatchResult;
   matchEndedAt: number | null;
 }
@@ -269,6 +321,17 @@ export interface HudSelectedBuilding {
   buildProgress: number;
   trainQueue: HudQueueItem[];
   blockedByPop: boolean;
+  houseTier: 1 | 2 | 3;
+  buildingLevel: 1 | 2 | 3;
+  doctrine: 'A' | 'B';
+  nearbyHouses: number;
+  upgradeProgress: number;
+  needsMet: boolean;
+  hasMarketAura: boolean;
+  hasSchoolAura: boolean;
+  isOperating: boolean;
+  efficiency: number;
+  taxPerSec: number;
 }
 
 export interface HudEnemyIntelSummary {
@@ -295,10 +358,15 @@ export interface HudFactionSummary {
 
 export interface HudSnapshot {
   elapsedSeconds: number;
+  gameSpeed: GameSpeed;
   playerFactionId: string;
   playerFactionName: string;
   playerTeamColor: string;
-  resources: ResourceCost;
+  resources: ResourcePool;
+  knowledgePerSec: number;
+  researchedTechs: Record<string, TechBranchId>;
+  techModifiers: TechModifiers;
+  happiness: number;
   popUsed: number;
   popCap: number;
   age: AgeTier;
@@ -318,6 +386,10 @@ export interface HudSnapshot {
   exploredPercent: number;
   selectedUnits: HudSelectedUnit[];
   selectedBuilding: HudSelectedBuilding | null;
+  market: WorldMarketState;
+  economyFlow: FactionEconomyFlow;
+  marketAccess: MarketTradeAccess;
+  diplomacy: HudDiplomacySnapshot;
   matchResult: MatchResult;
   matchEndedAt: number | null;
   factionSummaries: Record<string, HudFactionSummary>;
@@ -384,13 +456,32 @@ export function createWorldState(participants: MatchParticipant[]): GameWorldSta
     factionRuntime[p.id] = {
       id: p.id,
       age: 1,
-      resources: { biomass: 200, ore: 150, aether: 50 },
+      resources: {
+        food: 220,
+        timber: 240,
+        stone: 180,
+        ore: 120,
+        aether: 60,
+        materials: 40,
+        alloys: 0,
+        consumerGoods: 25,
+        gold: 150,
+        knowledge: 0,
+      },
+      happiness: 72,
       popUsed: 5,
       popCap: age1.buildings.nexus.populationProvided || 10,
       ageUpgrade: null,
+      knowledgePerSec: 0,
+      techTree: generateFactionTechTree(p.profile),
+      researchedTechs: {},
+      guestPatents: [],
+      techModifiers: createDefaultTechModifiers(),
+      economyFlow: createDefaultEconomyFlow(),
+      flowAccumulator: createDefaultFlowAccumulator(),
     };
 
-    // Place starting Nexus (1 per faction) and mark 3x3 tile footprint blocked
+    // Place starting Town Hall (Nexus) and mark 3x3 tile footprint blocked
     const nexusBp = age1.buildings.nexus;
     const nexusPos = tileToWorldCenter(spawn.tileX, spawn.tileY, map.tileSize);
     for (let dy = -1; dy <= 1; dy++) {
@@ -428,6 +519,18 @@ export function createWorldState(participants: MatchParticipant[]): GameWorldSta
       attackCooldown: 0,
       attackTargetId: null,
       hitFlash: 0,
+      houseTier: 1,
+      buildingLevel: 1,
+      doctrine: 'A',
+      nearbyHouses: 0,
+      upgradeProgress: 0,
+      needsMet: true,
+      hasMarketAura: false,
+      hasSchoolAura: false,
+      productionTimer: 0,
+      isOperating: true,
+      efficiency: 1,
+      taxPerSec: 0,
     });
 
     const toCenter = Math.atan2(map.height / 2 - spawn.tileY, map.width / 2 - spawn.tileX);
@@ -567,6 +670,9 @@ export function createWorldState(participants: MatchParticipant[]): GameWorldSta
     mutationToast: null,
     decodeToast: null,
     decodeToastQueue: [],
+    gameSpeed: 1,
+    market: createInitialMarketState(map),
+    diplomacy: createInitialDiplomacyState(participants),
     matchResult: null,
     matchEndedAt: null,
   };
@@ -653,17 +759,36 @@ export function updateFogOfWar(state: GameWorldState): void {
 
   for (let i = 0; i < state.buildings.length; i++) {
     const b = state.buildings[i];
-    if (b.factionId !== state.playerFactionId || b.hp <= 0) continue;
+    if (b.hp <= 0) continue;
+    const isPlayerOwn = b.factionId === state.playerFactionId;
+    const isAlly = !isPlayerOwn && areFactionsAllied(state, state.playerFactionId, b.factionId);
+    if (!isPlayerOwn && !isAlly) continue;
     const ecoBoost =
-      hasEcoVision && (b.buildingClass === 'nexus' || b.buildingClass === 'house') ? 1.2 : 1;
+      isPlayerOwn && hasEcoVision && (b.buildingClass === 'nexus' || b.buildingClass === 'house')
+        ? 1.2
+        : 1;
     revealCircle(fog, w, h, b.tileX, b.tileY, b.visionTiles * ecoBoost);
   }
 
   for (let i = 0; i < state.units.length; i++) {
     const u = state.units[i];
-    if (u.factionId !== state.playerFactionId || u.hp <= 0) continue;
+    if (u.hp <= 0) continue;
+    if (
+      u.factionId !== state.playerFactionId &&
+      !areFactionsAllied(state, state.playerFactionId, u.factionId)
+    ) {
+      continue;
+    }
     const tile = worldToTile(u.x, u.y, state.map.tileSize);
     revealCircle(fog, w, h, tile.tx, tile.ty, u.visionTiles);
+  }
+
+  // Reveal around active player trade caravans
+  for (let i = 0; i < state.diplomacy.caravans.length; i++) {
+    const c = state.diplomacy.caravans[i];
+    if (c.ownerFactionId !== state.playerFactionId) continue;
+    const tile = worldToTile(c.x, c.y, state.map.tileSize);
+    revealCircle(fog, w, h, tile.tx, tile.ty, 4.5);
   }
 
   state.fogDirty = true;
@@ -896,6 +1021,17 @@ export function createHudSnapshot(state: GameWorldState, zoom: number): HudSnaps
           remainingSeconds: Math.max(0, Math.ceil(q.totalTime - q.elapsed)),
         })),
         blockedByPop,
+        houseTier: b.houseTier,
+        buildingLevel: b.buildingLevel,
+        doctrine: b.doctrine,
+        nearbyHouses: b.nearbyHouses,
+        upgradeProgress: b.upgradeProgress,
+        needsMet: b.needsMet,
+        hasMarketAura: b.hasMarketAura,
+        hasSchoolAura: b.hasSchoolAura,
+        isOperating: b.isOperating,
+        efficiency: b.efficiency,
+        taxPerSec: Number(b.taxPerSec.toFixed(2)),
       };
     }
   }
@@ -962,14 +1098,26 @@ export function createHudSnapshot(state: GameWorldState, zoom: number): HudSnaps
 
   return {
     elapsedSeconds: state.elapsedSeconds,
+    gameSpeed: state.gameSpeed,
     playerFactionId: player.id,
     playerFactionName: player.profile.factionName,
     playerTeamColor: player.teamColor,
     resources: {
-      biomass: Math.floor(runtime.resources.biomass),
+      food: Math.floor(runtime.resources.food),
+      timber: Math.floor(runtime.resources.timber),
+      stone: Math.floor(runtime.resources.stone),
       ore: Math.floor(runtime.resources.ore),
       aether: Math.floor(runtime.resources.aether),
+      materials: Math.floor(runtime.resources.materials),
+      alloys: Math.floor(runtime.resources.alloys),
+      consumerGoods: Math.floor(runtime.resources.consumerGoods),
+      gold: Math.floor(runtime.resources.gold),
+      knowledge: Math.floor(runtime.resources.knowledge),
     },
+    knowledgePerSec: Number(runtime.knowledgePerSec.toFixed(2)),
+    researchedTechs: { ...runtime.researchedTechs },
+    techModifiers: { ...runtime.techModifiers },
+    happiness: Math.round(runtime.happiness),
     popUsed: runtime.popUsed,
     popCap: runtime.popCap,
     age: runtime.age,
@@ -994,6 +1142,15 @@ export function createHudSnapshot(state: GameWorldState, zoom: number): HudSnaps
     exploredPercent: Math.round((explored / fog.length) * 100),
     selectedUnits,
     selectedBuilding,
+    market: cloneMarketState(state.market),
+    economyFlow: {
+      ...runtime.economyFlow,
+      netPerMin: { ...runtime.economyFlow.netPerMin },
+      productionPerMin: { ...runtime.economyFlow.productionPerMin },
+      consumptionPerMin: { ...runtime.economyFlow.consumptionPerMin },
+    },
+    marketAccess: getFactionMarketAccess(state, player.id),
+    diplomacy: createHudDiplomacySnapshot(state),
     matchResult: state.matchResult,
     matchEndedAt: state.matchEndedAt,
     factionSummaries,

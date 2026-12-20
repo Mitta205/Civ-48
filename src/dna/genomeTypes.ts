@@ -28,20 +28,93 @@ export const AGE_GENE_STATUS: Record<AgeTier, string> = {
   4: 'Pos2 50%',
   5: 'Pos2 100%',
 };
+
+export type GameSpeed = 0 | 1 | 2 | 4;
+
+export type RawResourceKey = 'food' | 'timber' | 'stone' | 'ore' | 'aether';
+export type ProcessedResourceKey = 'materials' | 'alloys' | 'consumerGoods';
+export type MacroResourceKey = 'gold' | 'knowledge';
+export type ResourceKey = RawResourceKey | ProcessedResourceKey | MacroResourceKey;
+
+export const RAW_RESOURCE_KEYS: readonly RawResourceKey[] = [
+  'food',
+  'timber',
+  'stone',
+  'ore',
+  'aether',
+] as const;
+
+export const PROCESSED_RESOURCE_KEYS: readonly ProcessedResourceKey[] = [
+  'materials',
+  'alloys',
+  'consumerGoods',
+] as const;
+
+export const MACRO_RESOURCE_KEYS: readonly MacroResourceKey[] = ['gold', 'knowledge'] as const;
+
+export const ALL_RESOURCE_KEYS: readonly ResourceKey[] = [
+  ...RAW_RESOURCE_KEYS,
+  ...PROCESSED_RESOURCE_KEYS,
+  ...MACRO_RESOURCE_KEYS,
+] as const;
+
+export interface ResourcePool {
+  food: number;
+  timber: number;
+  stone: number;
+  ore: number;
+  aether: number;
+  materials: number;
+  alloys: number;
+  consumerGoods: number;
+  gold: number;
+  knowledge: number;
+}
+
+export type ResourceCost = Partial<ResourcePool>;
+
 export type UnitClass = 'worker' | 'vanguard' | 'flanker' | 'ranged' | 'apex';
-export type BuildingClass = 'nexus' | 'house' | 'barracks' | 'tower' | 'fort';
+export type BuildingCategory = 'citizens' | 'industry' | 'scienceTrade' | 'defense';
+
+export type BuildingClass =
+  | 'nexus'
+  | 'house'
+  | 'road'
+  | 'farm'
+  | 'lumberCamp'
+  | 'quarryMine'
+  | 'workshop'
+  | 'foundry'
+  | 'artisan'
+  | 'school'
+  | 'market'
+  | 'barracks'
+  | 'tower'
+  | 'fort';
+
+export const ALL_BUILDING_CLASSES: readonly BuildingClass[] = [
+  'nexus',
+  'house',
+  'road',
+  'farm',
+  'lumberCamp',
+  'quarryMine',
+  'workshop',
+  'artisan',
+  'foundry',
+  'market',
+  'school',
+  'barracks',
+  'tower',
+  'fort',
+] as const;
+
 export type ChassisType = 'bipedal' | 'insectoid' | 'hover' | 'tracked';
 export type CultureArchetypeId = 'universal_empire' | 'balanced_domain' | 'extremist_cult';
 export type AiDoctrineId = 'rush' | 'boom' | 'turtle' | 'skirmish';
 
 /** Format: XXX.XXX.XXX.XXX:XXX.XXX.XXX.XXX:XXX.XXX.XXX.XXX:XXX.XXX.XXX.XXX */
 export type CIV48String = string;
-
-export interface ResourceCost {
-  biomass: number;
-  ore: number;
-  aether: number;
-}
 
 export interface ParsedCodon {
   chromosome: 1 | 2 | 3 | 4;
@@ -143,8 +216,10 @@ export interface UnitBlueprint {
 
 export interface BuildingBlueprint {
   buildingClass: BuildingClass;
+  category: BuildingCategory;
   name: string;
   roleLabel: string;
+  chainLabel?: string;
   hp: number;
   armor: number;
   buildTime: number;

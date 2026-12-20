@@ -1,4 +1,5 @@
 import {
+  ALL_BUILDING_CLASSES,
   AgeTier,
   BuildingClass,
   CoreBase,
@@ -69,7 +70,7 @@ const unitSheetCache = new Map<string, UnitSpriteSheet>();
 const patternTileCache = new Map<string, SpriteSurface>();
 
 const UNIT_CLASSES: readonly UnitClass[] = ['worker', 'vanguard', 'flanker', 'ranged', 'apex'];
-const BUILDING_CLASSES: readonly BuildingClass[] = ['nexus', 'house', 'barracks', 'tower', 'fort'];
+const BUILDING_CLASSES: readonly BuildingClass[] = ALL_BUILDING_CLASSES;
 
 export function dirToYaw(dir: number): number {
   const norm = ((Math.round(dir) % 8) + 8) % 8;
@@ -1395,24 +1396,83 @@ export function drawBuilding25D(
     Math.max(14, Math.round(18 * u))
   );
 
+  // ---- ROAD (Era-evolving tile icon) ----
+  if (buildingClass === 'road') {
+    const roadFill =
+      age === 1
+        ? '#9A7B52'
+        : age === 2
+        ? '#B39F7D'
+        : age === 3
+        ? '#7D8796'
+        : age === 4
+        ? '#5C6573'
+        : '#384152';
+    const roadEdge =
+      age === 1
+        ? '#6B5234'
+        : age === 2
+        ? '#856F4B'
+        : age === 3
+        ? '#475569'
+        : age === 4
+        ? '#334155'
+        : st.glow;
+
+    // Crossroad isometric preview
+    const armA = makeRectPoly(66 * u, 24 * u);
+    const armB = makeRectPoly(24 * u, 66 * u);
+    const roadPal = makePalette(roadFill, roadEdge);
+    drawExtrudedPolygon(ctx, armA, 0, 5 * u, Math.PI / 4, roadPal, cx, cy, { outlineWidth: 1.1 });
+    drawExtrudedPolygon(ctx, armB, 0, 5.2 * u, Math.PI / 4, roadPal, cx, cy, { outlineWidth: 1.1 });
+
+    // Era details: pebbles (T1/T2), cobbles (T3), paving stripes (T4), glowing lane (T5)
+    ctx.save();
+    if (age <= 2) {
+      ctx.fillStyle = shadeColor(roadFill, -0.25);
+      for (const [px, py] of [[-12, -2], [8, 4], [-4, 8], [12, -6], [0, -8]]) {
+        ctx.beginPath();
+        ctx.ellipse(cx + px * u, cy + py * u, 3.2 * u, 2 * u, 0.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (age === 3) {
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.45)';
+      ctx.lineWidth = 1.2 * u;
+      for (let i = -2; i <= 2; i++) {
+        ctx.strokeRect(cx + i * 7 * u - 3 * u, cy - 3 * u, 6 * u, 5 * u);
+      }
+    } else if (age === 5) {
+      ctx.strokeStyle = st.glow;
+      ctx.lineWidth = 2 * u;
+      ctx.setLineDash([5 * u, 4 * u]);
+      ctx.beginPath();
+      ctx.moveTo(cx - 24 * u, cy - 13 * u);
+      ctx.lineTo(cx + 24 * u, cy + 13 * u);
+      ctx.moveTo(cx + 24 * u, cy - 13 * u);
+      ctx.lineTo(cx - 24 * u, cy + 13 * u);
+      ctx.stroke();
+    }
+    ctx.restore();
+    return;
+  }
+
   // Ground shadow
   const footprintR =
     buildingClass === 'nexus'
       ? 42 * u
-      : buildingClass === 'fort'
+      : buildingClass === 'fort' || buildingClass === 'market' || buildingClass === 'foundry'
       ? 39 * u
-      : buildingClass === 'barracks'
+      : buildingClass === 'barracks' || buildingClass === 'school'
       ? 35 * u
       : buildingClass === 'house'
       ? 28 * u
-      : 23 * u;
+      : 31 * u;
   const shadowH = buildingClass === 'tower' ? 54 * u : buildingClass === 'nexus' ? 46 * u : 34 * u;
   drawGroundShadow(ctx, cx, cy, footprintR, footprintR * 0.72, shadowH, { opacity: 0.44 });
 
   // Era-specific ground foundation pad
   const basePadR = footprintR * 0.94;
   if (age === 1) {
-    // Packed earth + stone circle
     ctx.save();
     ctx.fillStyle = withAlpha('#5A4632', 0.55);
     ctx.beginPath();
@@ -1618,6 +1678,175 @@ export function drawBuilding25D(
       overlayTexturedIsoBox(ctx, hex, cx, cy, 5 * u, 24 * u, wallPattern, 0.6, 0);
       drawIsoCylinder(ctx, 0, 0, 14 * u, 24 * u, 31 * u, 0, roofPal, cx, cy, { topRadius: 10 * u });
       drawIsoRing(ctx, 0, 0, 15 * u, 25 * u, 0, st.glow, 1.8 * u, cx, cy);
+    }
+    return;
+  }
+
+  // ---- FARM (Boerderij) ----
+  if (buildingClass === 'farm') {
+    // Golden crop field pad
+    const fieldPoly = makeRectPoly(44 * u, 38 * u);
+    const cropPal = makePalette(age === 5 ? '#34D399' : '#B58932');
+    drawExtrudedPolygon(ctx, fieldPoly, 2 * u, 6 * u, Math.PI / 4, cropPal, cx, cy, { outlineWidth: 1 });
+    // Barn house
+    const barn = makeRectPoly(24 * u, 20 * u);
+    drawExtrudedPolygon(ctx, barn, 6 * u, 22 * u, Math.PI / 4, age >= 4 ? stonePal : woodPal, cx - 8 * u, cy - 4 * u);
+    drawIsoSpire(ctx, makeRegularPoly(4, 18 * u), 22 * u, 0, 0, 36 * u, Math.PI / 4, roofPal, cx - 8 * u, cy - 4 * u);
+    // Grain silo / hydroponic dome
+    drawIsoCylinder(ctx, 0, 0, 8.5 * u, 6 * u, 28 * u, 0, age >= 4 ? metalPal : stonePal, cx + 15 * u, cy - 2 * u);
+    drawIsoSpire(ctx, makeRegularPoly(6, 9.5 * u), 28 * u, 0, 0, 36 * u, 0, roofPal, cx + 15 * u, cy - 2 * u);
+    if (age === 5) {
+      drawIsoRing(ctx, 0, 0, 10 * u, 24 * u, 0, st.glow, 1.6 * u, cx + 15 * u, cy - 2 * u);
+    }
+    return;
+  }
+
+  // ---- LUMBER CAMP (Boswachterij) ----
+  if (buildingClass === 'lumberCamp') {
+    const shed = makeRectPoly(32 * u, 22 * u);
+    drawExtrudedPolygon(ctx, shed, 3 * u, 19 * u, Math.PI / 4, woodPal, cx - 5 * u, cy - 3 * u);
+    const roof = makeRectPoly(34 * u, 24 * u);
+    drawExtrudedPolygon(ctx, roof, 19 * u, 27 * u, Math.PI / 4, roofPal, cx - 5 * u, cy - 3 * u, { topScale: 0.72 });
+    overlayTexturedIsoBox(ctx, roof, cx - 5 * u, cy - 3 * u, 19 * u, 27 * u, roofPattern, 0.65, Math.PI / 4);
+    // Stacked timber logs in front yard
+    const logPal = makePalette('#8C5A32');
+    for (let i = 0; i < 3; i++) {
+      drawExtrudedPolygon(
+        ctx,
+        makeRectPoly(18 * u, 5 * u),
+        4 * u + i * 3.2 * u,
+        8 * u + i * 3.2 * u,
+        Math.PI / 4,
+        logPal,
+        cx + 12 * u - i * 1.5 * u,
+        cy + 10 * u
+      );
+    }
+    return;
+  }
+
+  // ---- QUARRY & MINE (Steengroeve & Mijn) ----
+  if (buildingClass === 'quarryMine') {
+    const pit = makeRectPoly(36 * u, 30 * u);
+    drawExtrudedPolygon(ctx, pit, 3 * u, 16 * u, Math.PI / 4, stonePal, cx, cy, { topScale: 0.85 });
+    overlayTexturedIsoBox(ctx, pit, cx, cy, 3 * u, 16 * u, wallPattern, 0.6, Math.PI / 4);
+    // Mine hoist headframe tower
+    const frameColor = age >= 4 ? '#94A3B8' : '#8C6239';
+    drawIsoStrut(ctx, { x: -11 * u, y: 0, z: 14 * u }, { x: 0, y: 0, z: 42 * u }, 2.6 * u, 0, frameColor, cx, cy - 2 * u);
+    drawIsoStrut(ctx, { x: 11 * u, y: 0, z: 14 * u }, { x: 0, y: 0, z: 42 * u }, 2.6 * u, 0, shadeColor(frameColor, -18), cx, cy - 2 * u);
+    // Hoist wheel
+    ctx.save();
+    ctx.strokeStyle = age >= 3 ? '#E5B869' : '#B88754';
+    ctx.lineWidth = 2.2 * u;
+    ctx.beginPath();
+    ctx.arc(cx, cy - 39 * u, 6.2 * u, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+    // Ore / stone block pile
+    drawExtrudedPolygon(ctx, makeRectPoly(12 * u, 12 * u), 4 * u, 13 * u, Math.PI / 4, metalPal, cx + 14 * u, cy + 8 * u);
+    return;
+  }
+
+  // ---- WORKSHOP (Werkplaats — Bouwmaterialen) ----
+  if (buildingClass === 'workshop') {
+    const hall = makeRectPoly(36 * u, 28 * u);
+    drawExtrudedPolygon(ctx, hall, 4 * u, 23 * u, Math.PI / 4, age === 1 ? woodPal : stonePal, cx, cy);
+    overlayTexturedIsoBox(ctx, hall, cx, cy, 4 * u, 23 * u, wallPattern, 0.55, Math.PI / 4);
+    const roof = makeRectPoly(34 * u, 26 * u);
+    drawExtrudedPolygon(ctx, roof, 23 * u, 33 * u, Math.PI / 4, roofPal, cx, cy, { topScale: 0.72 });
+    overlayTexturedIsoBox(ctx, roof, cx, cy, 23 * u, 33 * u, roofPattern, 0.7, Math.PI / 4);
+    // Side chimney & amber guild awning
+    drawIsoCylinder(ctx, 0, 0, 4.2 * u, 24 * u, 41 * u, 0, metalPal, cx - 12 * u, cy - 6 * u);
+    drawExtrudedPolygon(ctx, makeRectPoly(14 * u, 10 * u), 5 * u, 13 * u, Math.PI / 4, makePalette('#D97706'), cx + 14 * u, cy + 7 * u);
+    return;
+  }
+
+  // ---- ARTISAN (Ambachtshuis — Welvaartsgoederen) ----
+  if (buildingClass === 'artisan') {
+    const body = makeRectPoly(34 * u, 28 * u);
+    drawExtrudedPolygon(ctx, body, 5 * u, 24 * u, Math.PI / 4, makePalette('#DDD3C4'), cx, cy);
+    overlayTexturedIsoBox(ctx, body, cx, cy, 5 * u, 24 * u, wallPattern, 0.45, Math.PI / 4);
+    // Ornate domed atelier roof
+    drawIsoCylinder(ctx, 0, 0, 15 * u, 24 * u, 34 * u, 0, roofPal, cx, cy, { topRadius: 11 * u });
+    drawIsoSpire(ctx, makeRegularPoly(8, 12 * u), 34 * u, 0, 0, 46 * u, 0, makePalette(st.accent, '#FFFFFF'), cx, cy);
+    drawIsoRing(ctx, 0, 0, 16 * u, 26 * u, 0, '#E5B869', 1.8 * u, cx, cy);
+    return;
+  }
+
+  // ---- FOUNDRY (Smelterij & Fabriek — Legeringen) ----
+  if (buildingClass === 'foundry') {
+    const hall = makeRectPoly(46 * u, 36 * u);
+    drawExtrudedPolygon(ctx, hall, 5 * u, 26 * u, Math.PI / 4, age >= 4 ? metalPal : stonePal, cx, cy);
+    overlayTexturedIsoBox(ctx, hall, cx, cy, 5 * u, 26 * u, wallPattern, 0.62, Math.PI / 4);
+    const upper = makeRectPoly(32 * u, 24 * u);
+    drawExtrudedPolygon(ctx, upper, 26 * u, 36 * u, Math.PI / 4, roofPal, cx, cy, { topScale: 0.85 });
+    // Twin blast furnace smokestacks
+    for (const [sx, sy] of [[-14 * u, -8 * u], [12 * u, -10 * u]]) {
+      drawIsoCylinder(ctx, 0, 0, 5.2 * u, 24 * u, 54 * u, 0, metalPal, cx + sx, cy + sy, { topRadius: 4 * u });
+    }
+    // Molten furnace glow portal
+    const glowPt = projectIso(0, 18 * u, 12 * u, 0, cx, cy);
+    ctx.save();
+    ctx.fillStyle = age === 5 ? st.glow : '#F97316';
+    ctx.beginPath();
+    ctx.ellipse(glowPt.x, glowPt.y, 7.5 * u, 5 * u, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#FEF08A';
+    ctx.beginPath();
+    ctx.ellipse(glowPt.x, glowPt.y, 3.6 * u, 2.4 * u, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    return;
+  }
+
+  // ---- MARKET (Marktplaats — Handel & Belasting-Aura) ----
+  if (buildingClass === 'market') {
+    // Open stone plaza
+    const plaza = makeRectPoly(46 * u, 42 * u);
+    drawExtrudedPolygon(ctx, plaza, 3 * u, 9 * u, Math.PI / 4, stonePal, cx, cy, { topScale: 0.96 });
+    // 3 colorful market stalls around plaza
+    const stallColors = ['#D97706', teamColor, '#0D9488'];
+    const stallOffsets = [
+      [-14 * u, -5 * u],
+      [14 * u, -5 * u],
+      [0, 12 * u],
+    ];
+    for (let i = 0; i < stallOffsets.length; i++) {
+      const [ox, oy] = stallOffsets[i];
+      const stallBase = makeRectPoly(14 * u, 11 * u);
+      drawExtrudedPolygon(ctx, stallBase, 8 * u, 16 * u, Math.PI / 4, woodPal, cx + ox, cy + oy);
+      drawExtrudedPolygon(
+        ctx,
+        makeRectPoly(16 * u, 13 * u),
+        16 * u,
+        22 * u,
+        Math.PI / 4,
+        makePalette(stallColors[i]),
+        cx + ox,
+        cy + oy,
+        { topScale: 0.72 }
+      );
+    }
+    // Central trade hall spire / pavilion
+    drawIsoCylinder(ctx, 0, 0, 10 * u, 9 * u, 25 * u, 0, roofPal, cx, cy - 5 * u);
+    drawIsoSpire(ctx, makeRegularPoly(6, 12 * u), 25 * u, 0, 0, 40 * u, 0, makePalette('#E5B869'), cx, cy - 5 * u);
+    drawFlagBanner(ctx, cx, cy - 39 * u, 14 * u, teamColor, st.accent, st.domBase, u);
+    return;
+  }
+
+  // ---- SCHOOL (School / Academie / Onderzoeksinstituut — Kennis) ----
+  if (buildingClass === 'school') {
+    const hall = makeRectPoly(38 * u, 30 * u);
+    drawExtrudedPolygon(ctx, hall, 5 * u, 25 * u, Math.PI / 4, stonePal, cx, cy);
+    overlayTexturedIsoBox(ctx, hall, cx, cy, 5 * u, 25 * u, wallPattern, 0.55, Math.PI / 4);
+    // Classical / Modern knowledge dome + luminous ring
+    const domePal = makePalette(age >= 4 ? '#0EA5E9' : st.roof, '#7DD3FC');
+    drawIsoCylinder(ctx, 0, 0, 14 * u, 25 * u, 35 * u, 0, domePal, cx, cy, { topRadius: 10 * u });
+    drawIsoSpire(ctx, makeRegularPoly(8, 11 * u), 35 * u, 0, 0, 48 * u, 0, makePalette('#38BDF8', '#FFFFFF'), cx, cy);
+    drawIsoRing(ctx, 0, 0, 16 * u, 30 * u, 0, '#38BDF8', 1.8 * u, cx, cy);
+    // Front columns
+    for (const ox of [-10 * u, 0, 10 * u]) {
+      drawIsoCylinder(ctx, ox, 15 * u, 2.4 * u, 5 * u, 24 * u, 0, makePalette('#E2E8F0'), cx, cy);
     }
     return;
   }

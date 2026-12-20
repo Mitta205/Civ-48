@@ -16,6 +16,7 @@ import {
   UnitEntity,
   getFogAtWorld,
 } from './gameState';
+import { areFactionsAtWar, triggerDiplomaticAttackIncident } from './diplomacyAndTrade';
 
 const CHROM_CODON_LABELS: Record<1 | 2 | 3 | 4, string> = {
   1: 'Morfologie-Codon',
@@ -354,17 +355,17 @@ function handleUnitDeath(
   const vStats = state.factionStats[victim.factionId];
   if (vStats) vStats.unitsLost += 1;
 
-  // V+V Resonance (Parasitaire Oogst): +4 Biomass directly on enemy kill
+  // V+V Resonance (Parasitaire Oogst): +4 Food directly on enemy kill
   const bioRes = getResonance(killerFaction, 'biomass_on_kill');
   if (bioRes && killerRuntime) {
-    killerRuntime.resources.biomass += bioRes.value;
+    killerRuntime.resources.food += bioRes.value;
     if (killerFactionId === state.playerFactionId) {
       pushEffect(state, {
         kind: 'floatText',
         x: victim.x,
         y: victim.y - 16,
         color: '#4ADE80',
-        text: `+${bioRes.value} B`,
+        text: `+${bioRes.value} V`,
         duration: 0.9,
       });
     }
@@ -399,7 +400,13 @@ function handleUnitDeath(
     });
     const nearby = state.unitHash.queryRadius(victim.x, victim.y, novaRadius);
     for (const enemy of nearby) {
-      if (enemy.factionId === victim.factionId || enemy.hp <= 0) continue;
+      if (
+        enemy.factionId === victim.factionId ||
+        enemy.hp <= 0 ||
+        !areFactionsAtWar(state, victim.factionId, enemy.factionId)
+      ) {
+        continue;
+      }
       enemy.hp = Math.max(0, enemy.hp - 50);
       enemy.hitFlash = 1;
       if (enemy.hp <= 0) {
@@ -454,7 +461,7 @@ function handleBuildingDestroyed(
   // V+V Resonance: Parasitaire Oogst also triggers on enemy structure destruction
   const bioRes = getResonance(killerFaction, 'biomass_on_kill');
   if (bioRes && killerRuntime) {
-    killerRuntime.resources.biomass += bioRes.value;
+    killerRuntime.resources.food += bioRes.value;
   }
 
   // O Apex (Oikos-Reaver): Convert destroyed building into bonus resources
@@ -464,14 +471,14 @@ function handleBuildingDestroyed(
     killerRuntime
   ) {
     killerRuntime.resources.ore += 35;
-    killerRuntime.resources.biomass += 20;
+    killerRuntime.resources.gold += 30;
     if (killerFactionId === state.playerFactionId) {
       pushEffect(state, {
         kind: 'floatText',
         x: building.x,
         y: building.y - 20,
         color: '#2DD4BF',
-        text: '+35 E / +20 B',
+        text: '+35 E / +30 G',
         duration: 1.1,
       });
     }
@@ -563,7 +570,14 @@ function applyDamageToUnit(
     });
     const splashTargets = state.unitHash.queryRadius(target.x, target.y, splashR);
     for (const s of splashTargets) {
-      if (s.id === target.id || s.factionId === attackerFactionId || s.hp <= 0) continue;
+      if (
+        s.id === target.id ||
+        s.factionId === attackerFactionId ||
+        s.hp <= 0 ||
+        !areFactionsAtWar(state, attackerFactionId, s.factionId)
+      ) {
+        continue;
+      }
       s.hp = Math.max(0, s.hp - finalDmg * 0.45);
       s.hitFlash = 0.8;
       if (s.hp <= 0) handleUnitDeath(state, s, attackerFactionId);
@@ -688,6 +702,7 @@ function findNearestEnemyForUnit(state: GameWorldState, u: UnitEntity, radiusPx:
   for (let i = 0; i < candidates.length; i++) {
     const other = candidates[i];
     if (other.factionId === u.factionId || other.hp <= 0) continue;
+    if (!areFactionsAtWar(state, u.factionId, other.factionId)) continue;
     if (!canFactionDetectUnit(state, u.factionId, other)) continue;
     const d = Math.hypot(other.x - u.x, other.y - u.y);
     if (d < bestUnitDist) {
@@ -702,6 +717,7 @@ function findNearestEnemyForUnit(state: GameWorldState, u: UnitEntity, radiusPx:
   for (let i = 0; i < state.buildings.length; i++) {
     const b = state.buildings[i];
     if (b.factionId === u.factionId || b.hp <= 0) continue;
+    if (!areFactionsAtWar(state, u.factionId, b.factionId)) continue;
     const d = Math.hypot(b.x - u.x, b.y - u.y) - b.radius;
     if (d < bestBldDist) {
       bestBldDist = d;
@@ -936,7 +952,14 @@ function stepProjectiles(state: GameWorldState, dt: number): void {
       if (p.splashRadius > 0) {
         const nearby = state.unitHash.queryRadius(p.targetX, p.targetY, p.splashRadius);
         for (const s of nearby) {
-          if (s.factionId === p.factionId || s.hp <= 0 || p.hitIds.includes(s.id)) continue;
+          if (
+            s.factionId === p.factionId ||
+            s.hp <= 0 ||
+            p.hitIds.includes(s.id) ||
+            !areFactionsAtWar(state, p.factionId, s.factionId)
+          ) {
+            continue;
+          }
           applyDamageToUnit(
             state,
             p.factionId,
@@ -958,7 +981,14 @@ function stepProjectiles(state: GameWorldState, dt: number): void {
         let nextTarget: UnitEntity | null = null;
         let bestD = 130;
         for (const c of jumpCandidates) {
-          if (c.factionId === p.factionId || c.hp <= 0 || p.hitIds.includes(c.id)) continue;
+          if (
+            c.factionId === p.factionId ||
+            c.hp <= 0 ||
+            p.hitIds.includes(c.id) ||
+            !areFactionsAtWar(state, p.factionId, c.factionId)
+          ) {
+            continue;
+          }
           const d = Math.hypot(c.x - p.targetX, c.y - p.targetY);
           if (d < bestD) {
             bestD = d;
@@ -1155,6 +1185,9 @@ export function issueAttackOrder(
   }
 
   if (targetUnit) {
+    if (!areFactionsAtWar(state, state.playerFactionId, targetUnit.factionId)) {
+      triggerDiplomaticAttackIncident(state, state.playerFactionId, targetUnit.factionId);
+    }
     for (const u of selected) {
       u.order = 'attack';
       u.attackTargetId = targetUnit.id;
@@ -1188,6 +1221,9 @@ export function issueAttackOrder(
   }
 
   if (targetBuilding) {
+    if (!areFactionsAtWar(state, state.playerFactionId, targetBuilding.factionId)) {
+      triggerDiplomaticAttackIncident(state, state.playerFactionId, targetBuilding.factionId);
+    }
     for (const u of selected) {
       u.order = 'attack';
       u.attackTargetId = targetBuilding.id;
@@ -1307,16 +1343,23 @@ export function stepCombatAndGenetics(state: GameWorldState, dt: number): void {
 
     if (u.order !== 'attack') continue;
 
-    // Resolve current attack target
+    // Resolve current attack target (only while factions are at war)
     let targetUnit: UnitEntity | null = null;
     let targetBuilding: BuildingEntity | null = null;
     if (u.attackTargetKind === 'unit' && u.attackTargetId !== null) {
       const candidate = state.units.find((t) => t.id === u.attackTargetId && t.hp > 0) ?? null;
-      if (candidate && canFactionDetectUnit(state, u.factionId, candidate)) {
+      if (
+        candidate &&
+        areFactionsAtWar(state, u.factionId, candidate.factionId) &&
+        canFactionDetectUnit(state, u.factionId, candidate)
+      ) {
         targetUnit = candidate;
       }
     } else if (u.attackTargetKind === 'building' && u.attackTargetId !== null) {
-      targetBuilding = state.buildings.find((b) => b.id === u.attackTargetId && b.hp > 0) ?? null;
+      const candidate = state.buildings.find((b) => b.id === u.attackTargetId && b.hp > 0) ?? null;
+      if (candidate && areFactionsAtWar(state, u.factionId, candidate.factionId)) {
+        targetBuilding = candidate;
+      }
     }
 
     if (!targetUnit && !targetBuilding) {
@@ -1393,6 +1436,7 @@ export function stepCombatAndGenetics(state: GameWorldState, dt: number): void {
       if (
         existing &&
         existing.factionId !== b.factionId &&
+        areFactionsAtWar(state, b.factionId, existing.factionId) &&
         canFactionDetectUnit(state, b.factionId, existing) &&
         Math.hypot(existing.x - b.x, existing.y - b.y) <= rangePx
       ) {
@@ -1405,6 +1449,7 @@ export function stepCombatAndGenetics(state: GameWorldState, dt: number): void {
       let bestDist = rangePx;
       for (const u of nearby) {
         if (u.factionId === b.factionId || u.hp <= 0) continue;
+        if (!areFactionsAtWar(state, b.factionId, u.factionId)) continue;
         if (!canFactionDetectUnit(state, b.factionId, u)) continue;
         const d = Math.hypot(u.x - b.x, u.y - b.y);
         if (d < bestDist) {

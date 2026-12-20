@@ -1,4 +1,4 @@
-import { AgeTier, BuildingClass, CoreBase } from '../dna/genomeTypes';
+import { AgeTier, BuildingClass, CoreBase, GameSpeed } from '../dna/genomeTypes';
 import {
   BakedSpriteSet,
   UnitAnimFrame,
@@ -17,10 +17,15 @@ import {
   drawWaterShimmers,
 } from '../render/terrainBaker';
 import { stepNpcUtilityAi } from '../ai/utilityAi';
-import { ResourceNode, TILE_SIZE } from './mapGen';
+import { ResourceKind, ResourceNode, TILE_SIZE } from './mapGen';
 import { stepUnitMovement } from './pathfinding';
-import { evaluateBuildingPlacement, stepEconomyAndBuild } from './economyAndBuild';
+import {
+  AURA_RADIUS_TILES,
+  evaluateBuildingPlacement,
+  stepEconomyAndBuild,
+} from './economyAndBuild';
 import { isEnemyUnitVisibleToPlayer, stepCombatAndGenetics } from './combat';
+import { TradeCaravanEntity, stepDiplomacyAndTrade } from './diplomacyAndTrade';
 import {
   FogState,
   GameWorldState,
@@ -61,6 +66,7 @@ export interface GameLoopController {
   setKeyHeld: (code: string, held: boolean) => void;
   setDragBox: (box: DragBoxState) => void;
   setPlacementCursor: (cursor: PlacementCursorState) => void;
+  setGameSpeed: (speed: GameSpeed) => void;
   forceHudSync: () => void;
 }
 
@@ -83,7 +89,8 @@ type FactionEntity = GameWorldState['factions'][number];
 type RenderQueueItem =
   | { kind: 'resource'; groundY: number; x: number; res: ResourceNode }
   | { kind: 'building'; groundY: number; x: number; building: BuildingEntity }
-  | { kind: 'unit'; groundY: number; x: number; unit: UnitEntity };
+  | { kind: 'unit'; groundY: number; x: number; unit: UnitEntity }
+  | { kind: 'caravan'; groundY: number; x: number; caravan: TradeCaravanEntity };
 
 interface AmbientParticle {
   kind: 'spark' | 'dust' | 'smoke' | 'energy';
@@ -108,8 +115,345 @@ interface BuildingTrackSnapshot {
 
 function getBuildingDrawSize(buildingClass: BuildingClass): number {
   if (buildingClass === 'nexus' || buildingClass === 'fort') return 126;
-  if (buildingClass === 'house') return 92;
+  if (buildingClass === 'market' || buildingClass === 'foundry') return 118;
+  if (buildingClass === 'road') return 48;
+  if (buildingClass === 'house') return 94;
   return 104;
+}
+
+function getRawResourceColor(kind: ResourceKind): string {
+  switch (kind) {
+    case 'food':
+      return '#EAB308';
+    case 'timber':
+      return '#22C55E';
+    case 'stone':
+      return '#CBD5E1';
+    case 'ore':
+      return '#F59E0B';
+    case 'aether':
+      return '#22D3EE';
+  }
+}
+
+function getGoodCargoColor(good: TradeCaravanEntity['good']): string {
+  switch (good) {
+    case 'food':
+      return '#EAB308';
+    case 'timber':
+      return '#22C55E';
+    case 'stone':
+      return '#CBD5E1';
+    case 'ore':
+      return '#F59E0B';
+    case 'aether':
+      return '#22D3EE';
+    case 'materials':
+      return '#E5B869';
+    case 'alloys':
+      return '#94A3B8';
+    case 'consumerGoods':
+      return '#E879F9';
+  }
+}
+
+/**
+ * Draws a physical unarmed 2.5D Trade Caravan tailored to the faction's historical Era:
+ * T1-T2: Pakkar | T3: Huifkar | T4: Stoomtruck | T5: Moderne Vrachtcarrier.
+ */
+function drawTradeCaravan25D(
+  ctx: CanvasRenderingContext2D,
+  c: TradeCaravanEntity,
+  timeSec: number
+): void {
+  const dirX = Math.cos(c.facing);
+  const flip = dirX < -0.15 ? -1 : 1;
+  const bob = Math.sin(timeSec * (c.age >= 4 ? 10 : 7.5) + c.id) * (c.age >= 5 ? 1.4 : 0.9);
+  const cargoCol = getGoodCargoColor(c.good);
+
+  ctx.save();
+  ctx.translate(c.x, c.y);
+
+  // Ground drop shadow (oblique NW -> SE)
+  ctx.fillStyle = c.age >= 5 ? 'rgba(56, 189, 248, 0.24)' : 'rgba(8, 11, 16, 0.42)';
+  ctx.beginPath();
+  ctx.ellipse(2, 4, c.age >= 4 ? 17 : 15, c.age >= 4 ? 8 : 7, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.scale(flip, 1);
+  ctx.translate(0, bob - 3);
+
+  if (c.age <= 2) {
+    // T1-T2: Pakkar (wooden pack cart with spoked wheels & strapped goods)
+    // Puller figure in front
+    ctx.fillStyle = '#334155';
+    ctx.fillRect(10, -7, 4, 8);
+    ctx.fillStyle = '#FDE68A';
+    ctx.beginPath();
+    ctx.arc(12, -9.5, 2.6, 0, Math.PI * 2);
+    ctx.fill();
+    // Wooden shafts
+    ctx.strokeStyle = '#78350F';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(4, -2);
+    ctx.lineTo(12, -3);
+    ctx.stroke();
+
+    // Cart bed
+    ctx.fillStyle = '#854D0E';
+    ctx.strokeStyle = '#451A03';
+    ctx.lineWidth = 1.2;
+    ctx.fillRect(-12, -7, 17, 7);
+    ctx.strokeRect(-12, -7, 17, 7);
+
+    // Cargo sacks / crates
+    ctx.fillStyle = c.phase === 'outbound' ? cargoCol : '#E5B869';
+    ctx.fillRect(-10, -11, 6, 5);
+    ctx.fillRect(-3, -12, 6, 6);
+    ctx.strokeStyle = 'rgba(11, 14, 20, 0.65)';
+    ctx.lineWidth = 0.9;
+    ctx.strokeRect(-10, -11, 6, 5);
+    ctx.strokeRect(-3, -12, 6, 6);
+
+    // Wooden spoked wheels
+    ctx.fillStyle = '#451A03';
+    ctx.strokeStyle = '#D97706';
+    ctx.lineWidth = 1.4;
+    for (const wx of [-8, 1]) {
+      ctx.beginPath();
+      ctx.arc(wx, 1.5, 4.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+  } else if (c.age === 3) {
+    // T3: Huifkar (medieval covered merchant wagon with canvas arch)
+    // Chassis
+    ctx.fillStyle = '#6B4226';
+    ctx.strokeStyle = '#2A180C';
+    ctx.lineWidth = 1.2;
+    ctx.fillRect(-13, -5, 22, 6);
+    ctx.strokeRect(-13, -5, 22, 6);
+
+    // Arched canvas canopy
+    ctx.fillStyle = '#F3EAD8';
+    ctx.beginPath();
+    ctx.moveTo(-12, -5);
+    ctx.quadraticCurveTo(-12, -17, -2, -17);
+    ctx.quadraticCurveTo(8, -17, 8, -5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#B8A88A';
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+
+    // Faction stripe across canopy
+    ctx.fillStyle = c.teamColor;
+    ctx.fillRect(-11, -9, 18, 2.5);
+
+    // Cargo peeking at rear + driver seat in front
+    ctx.fillStyle = cargoCol;
+    ctx.fillRect(-12.5, -10.5, 3, 5);
+    ctx.fillStyle = '#E5B869';
+    ctx.beginPath();
+    ctx.arc(10.5, -8, 2.4, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Iron-rimmed wagon wheels
+    for (const wx of [-9, 4]) {
+      ctx.fillStyle = '#3F2312';
+      ctx.strokeStyle = '#E5B869';
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.arc(wx, 2, 4.4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+  } else if (c.age === 4) {
+    // T4: Stoomtruck (industrial iron steam lorry with brass smokestack)
+    // Heavy cargo flatbed
+    ctx.fillStyle = '#334155';
+    ctx.strokeStyle = '#0F172A';
+    ctx.lineWidth = 1.2;
+    ctx.fillRect(-14, -7, 18, 8);
+    ctx.strokeRect(-14, -7, 18, 8);
+
+    // Stacked industrial crates
+    ctx.fillStyle = c.phase === 'outbound' ? cargoCol : '#E5B869';
+    ctx.fillRect(-12, -13, 14, 6.5);
+    ctx.strokeStyle = '#1E293B';
+    ctx.strokeRect(-12, -13, 14, 6.5);
+
+    // Iron engine cab & brass boiler chimney
+    ctx.fillStyle = '#475569';
+    ctx.fillRect(4, -12, 9, 13);
+    ctx.strokeRect(4, -12, 9, 13);
+    ctx.fillStyle = c.teamColor;
+    ctx.fillRect(5, -6, 7, 3);
+    ctx.fillStyle = '#E5B869';
+    ctx.fillRect(9.5, -18, 2.6, 7);
+
+    // Animated steam puff
+    const puff = (timeSec * 2.5 + c.id) % 1;
+    ctx.fillStyle = `rgba(226, 232, 240, ${(1 - puff) * 0.65})`;
+    ctx.beginPath();
+    ctx.arc(10.8 - puff * 6, -20 - puff * 8, 2.2 + puff * 3, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Heavy iron wheels
+    for (const wx of [-10, 0, 9]) {
+      ctx.fillStyle = '#0F172A';
+      ctx.strokeStyle = '#94A3B8';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(wx, 2.2, 3.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+  } else {
+    // T5: Moderne Vrachtcarrier (sleek composite hover-freighter with glowing cargo pods)
+    // Anti-grav hover glow
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.55)';
+    ctx.fillRect(-13, 1, 26, 2.5);
+
+    // Sleek composite hull
+    ctx.fillStyle = '#1E293B';
+    ctx.strokeStyle = '#64748B';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(-15, -2);
+    ctx.lineTo(-12, -10);
+    ctx.lineTo(10, -10);
+    ctx.lineTo(16, -4);
+    ctx.lineTo(14, 1);
+    ctx.lineTo(-14, 1);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Illuminated cargo pods
+    ctx.fillStyle = c.phase === 'outbound' ? cargoCol : '#E5B869';
+    ctx.fillRect(-10, -13, 8, 4);
+    ctx.fillRect(-1, -13, 8, 4);
+
+    // Cockpit visor & team light rail
+    ctx.fillStyle = '#38BDF8';
+    ctx.fillRect(8, -8, 5, 3);
+    ctx.fillStyle = c.teamColor;
+    ctx.fillRect(-12, -4, 22, 2);
+  }
+
+  // Small fluttering guild pennant showing direction (gold = export, emerald = import)
+  ctx.fillStyle = c.direction === 'export' ? '#FDE047' : '#34D399';
+  ctx.beginPath();
+  ctx.moveTo(-13, -12);
+  ctx.lineTo(-13, -19);
+  ctx.lineTo(-19, -16.5);
+  ctx.lineTo(-13, -14);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.restore();
+}
+
+function drawRoadTileSegment(
+  ctx: CanvasRenderingContext2D,
+  px: number,
+  py: number,
+  age: AgeTier,
+  teamColor: string,
+  n: boolean,
+  e: boolean,
+  s: boolean,
+  w: boolean
+): void {
+  const cx = px + TILE_SIZE * 0.5;
+  const cy = py + TILE_SIZE * 0.5;
+  const half = TILE_SIZE * 0.5;
+  const roadW = age <= 1 ? 14 : age === 2 ? 16 : age === 3 ? 19 : age === 4 ? 21 : 22;
+  const halfW = roadW * 0.5;
+
+  const baseFill =
+    age <= 1
+      ? '#9A7D56'
+      : age === 2
+      ? '#8F8573'
+      : age === 3
+      ? '#737B86'
+      : age === 4
+      ? '#555E6B'
+      : '#262E3B';
+  const curbFill =
+    age <= 1
+      ? 'rgba(72, 55, 35, 0.58)'
+      : age === 2
+      ? 'rgba(84, 76, 63, 0.72)'
+      : age === 3
+      ? 'rgba(42, 48, 58, 0.85)'
+      : age === 4
+      ? 'rgba(203, 213, 225, 0.52)'
+      : 'rgba(148, 163, 184, 0.42)';
+
+  const drawRibbon = (width: number, color: string) => {
+    ctx.fillStyle = color;
+    const hw = width * 0.5;
+    // Center hub
+    ctx.fillRect(cx - hw, cy - hw, width, width);
+    if (n) ctx.fillRect(cx - hw, py, width, half);
+    if (s) ctx.fillRect(cx - hw, cy, width, half);
+    if (w) ctx.fillRect(px, cy - hw, half, width);
+    if (e) ctx.fillRect(cx, cy - hw, half, width);
+  };
+
+  // Outer curb / shoulder
+  drawRibbon(roadW + 4, curbFill);
+  // Core surface
+  drawRibbon(roadW, baseFill);
+
+  // Era-specific surface texture
+  if (age <= 1) {
+    // T1: Dirt path ruts & worn soil flecks
+    ctx.fillStyle = 'rgba(214, 188, 148, 0.35)';
+    ctx.fillRect(cx - 3, cy - 2, 6, 4);
+    ctx.fillStyle = 'rgba(76, 56, 34, 0.35)';
+    ctx.fillRect(cx - halfW + 2, cy - 3, 2, 2);
+    ctx.fillRect(cx + halfW - 4, cy + 2, 2, 2);
+  } else if (age === 2) {
+    // T2: Dressed gravel & stone specks
+    ctx.fillStyle = 'rgba(226, 217, 198, 0.32)';
+    ctx.fillRect(cx - 5, cy - 4, 3, 2);
+    ctx.fillRect(cx + 2, cy + 2, 3, 2);
+    ctx.fillRect(cx - 2, cy + 3, 2, 2);
+  } else if (age === 3) {
+    // T3: Medieval cobblestone blocks
+    ctx.fillStyle = 'rgba(203, 213, 225, 0.28)';
+    ctx.fillRect(cx - 6, cy - 5, 5, 3);
+    ctx.fillRect(cx + 1, cy - 5, 5, 3);
+    ctx.fillRect(cx - 4, cy, 5, 3);
+    ctx.fillRect(cx + 3, cy, 4, 3);
+    ctx.fillRect(cx - 6, cy + 4, 5, 2);
+    ctx.strokeStyle = 'rgba(30, 41, 59, 0.45)';
+    ctx.lineWidth = 0.8;
+    ctx.strokeRect(cx - 6, cy - 5, 5, 3);
+    ctx.strokeRect(cx - 4, cy, 5, 3);
+  } else if (age === 4) {
+    // T4: Paved industrial boulevard with crisp pale curb lines & center crown
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.22)';
+    ctx.fillRect(cx - 2, cy - 2, 4, 4);
+    ctx.fillStyle = 'rgba(241, 245, 249, 0.32)';
+    if (n || s) ctx.fillRect(cx - 0.8, py + 4, 1.6, TILE_SIZE - 8);
+    if (w || e) ctx.fillRect(px + 4, cy - 0.8, TILE_SIZE - 8, 1.6);
+  } else {
+    // T5: Modern dark composite roadway with luminous faction-tinted centerline
+    ctx.fillStyle = teamColor;
+    ctx.globalAlpha = 0.72;
+    if (n) ctx.fillRect(cx - 1, py + 2, 2, 10);
+    if (s) ctx.fillRect(cx - 1, cy + 4, 2, 10);
+    if (w) ctx.fillRect(px + 2, cy - 1, 10, 2);
+    if (e) ctx.fillRect(cx + 4, cy - 1, 10, 2);
+    if (!n && !s && !w && !e) ctx.fillRect(cx - 2, cy - 2, 4, 4);
+    ctx.globalAlpha = 1;
+  }
 }
 
 function getUnitDrawSize(unitClass: UnitEntity['unitClass']): number {
@@ -739,6 +1083,7 @@ export function startGameLoop(
     stepNpcUtilityAi(state);
     stepEconomyAndBuild(state, dt);
     stepCombatAndGenetics(state, dt);
+    stepDiplomacyAndTrade(state, dt);
 
     // Sync DNA terraforming around completed buildings, detect active construction & destroyed rubble
     activelyBuildingIds.clear();
@@ -928,9 +1273,10 @@ export function startGameLoop(
             color: '198, 178, 146',
           });
         }
-      } else if (b.buildingClass === 'barracks') {
-        // Light ambient foundry smoke drifting from barracks chimney/hearth
-        if (nextRand() < 0.42) {
+      } else if (b.buildingClass === 'barracks' || b.buildingClass === 'workshop' || b.buildingClass === 'foundry') {
+        // Light ambient foundry / workshop smoke when active
+        const rate = b.buildingClass === 'foundry' ? (b.isOperating ? 0.56 : 0.16) : b.buildingClass === 'workshop' ? (b.isOperating ? 0.36 : 0.1) : 0.42;
+        if (nextRand() < rate) {
           spawnParticle({
             kind: 'smoke',
             x: b.x - 7 + (nextRand() - 0.5) * 8,
@@ -940,7 +1286,7 @@ export function startGameLoop(
             age: 0,
             duration: 1.35 + nextRand() * 0.75,
             size: 3.4 + nextRand() * 2.4,
-            color: '148, 163, 184',
+            color: b.buildingClass === 'foundry' ? '203, 168, 128' : '148, 163, 184',
           });
         }
       } else if (b.buildingClass === 'fort') {
@@ -972,19 +1318,24 @@ export function startGameLoop(
             color: glow,
           });
         }
-      } else if (b.buildingClass === 'nexus') {
-        // Gentle DNA spire energy motes above completed Nexus
-        if (nextRand() < 0.32) {
-          const glow = factionGlow.get(b.factionId) ?? '#38BDF8';
+      } else if (b.buildingClass === 'nexus' || b.buildingClass === 'school' || b.buildingClass === 'market') {
+        // Gentle spire energy / scholar / market aura motes
+        if (nextRand() < (b.buildingClass === 'nexus' ? 0.32 : 0.2)) {
+          const glow =
+            b.buildingClass === 'school'
+              ? '#60A5FA'
+              : b.buildingClass === 'market'
+              ? '#FBBF24'
+              : factionGlow.get(b.factionId) ?? '#38BDF8';
           spawnParticle({
             kind: 'energy',
             x: b.x + (nextRand() - 0.5) * 14,
-            y: b.y - 34 + (nextRand() - 0.5) * 6,
+            y: b.y - 30 + (nextRand() - 0.5) * 6,
             vx: (nextRand() - 0.5) * 4,
-            vy: -16 - nextRand() * 12,
+            vy: -15 - nextRand() * 11,
             age: 0,
-            duration: 1.1 + nextRand() * 0.6,
-            size: 1.6 + nextRand() * 1.3,
+            duration: 1.05 + nextRand() * 0.55,
+            size: 1.5 + nextRand() * 1.2,
             color: glow,
           });
         }
@@ -1009,9 +1360,20 @@ export function startGameLoop(
       const r = state.map.resources[i];
       if (r.amount <= 0) continue;
       if (state.fogGrid[r.tileY * state.mapWidth + r.tileX] === FogState.Unexplored) continue;
-      minimapCtx.fillStyle =
-        r.kind === 'biomass' ? '#22C55E' : r.kind === 'ore' ? '#CBD5E1' : '#22D3EE';
-      minimapCtx.fillRect(r.x * sx - 1.2, r.y * sy - 1.2, 2.4, 2.4);
+      minimapCtx.fillStyle = getRawResourceColor(r.kind);
+      minimapCtx.fillRect(r.x * sx - 1.1, r.y * sy - 1.1, 2.2, 2.2);
+    }
+
+    // Subtle road network on minimap
+    const roads = state.map.roads;
+    minimapCtx.fillStyle = 'rgba(229, 184, 105, 0.55)';
+    for (let ty = 0; ty < state.mapHeight; ty++) {
+      const row = ty * state.mapWidth;
+      for (let tx = 0; tx < state.mapWidth; tx++) {
+        if (roads[row + tx] === 0) continue;
+        if (state.fogGrid[row + tx] === FogState.Unexplored) continue;
+        minimapCtx.fillRect(tx * TILE_SIZE * sx, ty * TILE_SIZE * sy, Math.max(1.2, TILE_SIZE * sx), Math.max(1.2, TILE_SIZE * sy));
+      }
     }
 
     // Smooth Fog of War overlay on minimap
@@ -1045,6 +1407,16 @@ export function startGameLoop(
       minimapCtx.fillStyle =
         factionById.get(u.factionId)?.teamColor ?? (isFriendly ? '#38BDF8' : '#F43F5E');
       minimapCtx.fillRect(u.x * sx - dot / 2, u.y * sy - dot / 2, dot, dot);
+    }
+
+    // Active Trade Caravans on minimap (warm golden diamond)
+    for (const c of state.diplomacy.caravans) {
+      const cx = c.x * sx;
+      const cy = c.y * sy;
+      minimapCtx.fillStyle = '#06090F';
+      minimapCtx.fillRect(cx - 2.5, cy - 2.5, 5, 5);
+      minimapCtx.fillStyle = '#FDE047';
+      minimapCtx.fillRect(cx - 1.5, cy - 1.5, 3, 3);
     }
 
     // Combat alert rings on minimap
@@ -1140,6 +1512,32 @@ export function startGameLoop(
       decalLayer.drawTo(ctx, srcX, srcY, srcW, srcH, srcX, srcY, srcW, srcH);
     }
 
+    // 1b. Era-Evolving Connected Road Network (+45% unit speed tiles)
+    const rMinTx = Math.max(0, Math.floor(viewMinX / TILE_SIZE));
+    const rMaxTx = Math.min(state.mapWidth - 1, Math.ceil(viewMaxX / TILE_SIZE));
+    const rMinTy = Math.max(0, Math.floor(viewMinY / TILE_SIZE));
+    const rMaxTy = Math.min(state.mapHeight - 1, Math.ceil(viewMaxY / TILE_SIZE));
+    const roadGrid = state.map.roads;
+    const roadOwner = state.map.roadFaction;
+    const mwTiles = state.mapWidth;
+    for (let ty = rMinTy; ty <= rMaxTy; ty++) {
+      const row = ty * mwTiles;
+      for (let tx = rMinTx; tx <= rMaxTx; tx++) {
+        const idx = row + tx;
+        if (roadGrid[idx] === 0) continue;
+        if (state.fogGrid[idx] === FogState.Unexplored) continue;
+        const ownerIdx = roadOwner[idx];
+        const ownerFaction = ownerIdx >= 0 ? state.factions[ownerIdx] : undefined;
+        const age = ownerFaction ? getFactionAge(ownerFaction.id) : getFactionAge(state.playerFactionId);
+        const teamColor = ownerFaction?.teamColor ?? '#38BDF8';
+        const hasN = ty > 0 && roadGrid[(ty - 1) * mwTiles + tx] > 0;
+        const hasS = ty < state.mapHeight - 1 && roadGrid[(ty + 1) * mwTiles + tx] > 0;
+        const hasW = tx > 0 && roadGrid[row + tx - 1] > 0;
+        const hasE = tx < mwTiles - 1 && roadGrid[row + tx + 1] > 0;
+        drawRoadTileSegment(ctx, tx * TILE_SIZE, ty * TILE_SIZE, age, teamColor, hasN, hasE, hasS, hasW);
+      }
+    }
+
     // 2. Ground order indicators (projected to 2.5D oblique ellipses)
     for (const marker of state.orderMarkers) {
       const t = marker.age / marker.duration;
@@ -1194,6 +1592,24 @@ export function startGameLoop(
     }
     ctx.restore();
 
+    // 3b. Subtle golden trade-route preview lines for active caravans
+    if (state.diplomacy.caravans.length > 0) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(229, 184, 105, 0.28)';
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([4, 6]);
+      for (const c of state.diplomacy.caravans) {
+        if (c.pathIndex >= c.path.length) continue;
+        ctx.beginPath();
+        ctx.moveTo(c.x, c.y);
+        for (let i = c.pathIndex; i < c.path.length; i++) {
+          ctx.lineTo(c.path[i].x, c.path[i].y);
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
     // 4. Gather all visible 2.5D world entities into a single Y-sorted render queue
     renderQueue.length = 0;
 
@@ -1221,6 +1637,12 @@ export function startGameLoop(
       if (u.x < viewMinX || u.x > viewMaxX || u.y < viewMinY || u.y > viewMaxY) continue;
       if (!isEnemyUnitVisibleToPlayer(state, u)) continue;
       renderQueue.push({ kind: 'unit', groundY: u.y, x: u.x, unit: u });
+    }
+
+    for (let i = 0; i < state.diplomacy.caravans.length; i++) {
+      const c = state.diplomacy.caravans[i];
+      if (c.x < viewMinX || c.x > viewMaxX || c.y < viewMinY || c.y > viewMaxY) continue;
+      renderQueue.push({ kind: 'caravan', groundY: c.y, x: c.x, caravan: c });
     }
 
     // 5. Ground-plane pass: resource shadows, construction pads, selection/stealth rings, rally lines
@@ -1269,9 +1691,24 @@ export function startGameLoop(
             Math.PI * 2
           );
           ctx.stroke();
+
+          // Market / School Anno city-service aura ring when selected
+          if (b.buildingClass === 'market' || b.buildingClass === 'school') {
+            const auraR = AURA_RADIUS_TILES * TILE_SIZE;
+            const auraCol = b.buildingClass === 'market' ? 'rgba(245, 184, 105, 0.55)' : 'rgba(96, 165, 250, 0.55)';
+            const auraFill = b.buildingClass === 'market' ? 'rgba(245, 184, 105, 0.06)' : 'rgba(96, 165, 250, 0.06)';
+            ctx.fillStyle = auraFill;
+            ctx.beginPath();
+            ctx.ellipse(b.x, b.y, auraR, auraR * OBLIQUE_Y, 0, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = auraCol;
+            ctx.lineWidth = 1.6;
+            ctx.setLineDash([7, 5]);
+            ctx.stroke();
+          }
           ctx.restore();
         }
-      } else {
+      } else if (item.kind === 'unit') {
         const u = item.unit;
         if (u.selected) {
           ctx.save();
@@ -1308,8 +1745,7 @@ export function startGameLoop(
           const ratio = Math.max(0.05, res.amount / Math.max(1, res.maxAmount));
           ctx.fillStyle = 'rgba(9, 12, 18, 0.8)';
           ctx.fillRect(res.x - 11, res.y + 9, 22, 3);
-          ctx.fillStyle =
-            res.kind === 'biomass' ? '#22C55E' : res.kind === 'ore' ? '#D49A4E' : '#22D3EE';
+          ctx.fillStyle = getRawResourceColor(res.kind);
           ctx.fillRect(res.x - 11, res.y + 9, Math.max(1, 22 * ratio), 3);
         }
       } else if (item.kind === 'building') {
@@ -1330,13 +1766,42 @@ export function startGameLoop(
             state.elapsedSeconds
           );
         } else if (sprite) {
+          // Tier 2/3 Houses grow subtly grander with golden/cyan prosperity aura trim
+          const houseScale =
+            b.buildingClass === 'house'
+              ? b.houseTier === 3
+                ? 1.12
+                : b.houseTier === 2
+                ? 1.05
+                : 1.0
+              : 1.0;
+          const scaledSize = drawSize * houseScale;
           ctx.drawImage(
             sprite,
-            b.x - drawSize * BUILDING_ANCHOR_X,
-            b.y - drawSize * BUILDING_ANCHOR_Y,
-            drawSize,
-            drawSize
+            b.x - scaledSize * BUILDING_ANCHOR_X,
+            b.y - scaledSize * BUILDING_ANCHOR_Y,
+            scaledSize,
+            scaledSize
           );
+
+          if (b.buildingClass === 'house' && b.houseTier >= 2) {
+            ctx.save();
+            const badgeY = b.y - scaledSize * 0.44;
+            const badgeColor = b.houseTier === 3 ? '#38BDF8' : '#E5B869';
+            ctx.fillStyle = 'rgba(11, 14, 20, 0.88)';
+            ctx.strokeStyle = badgeColor;
+            ctx.lineWidth = 1.3;
+            ctx.beginPath();
+            ctx.roundRect(b.x - 12, badgeY - 8, 24, 14, 3);
+            ctx.fill();
+            ctx.stroke();
+            ctx.fillStyle = badgeColor;
+            ctx.font = '700 9px ui-monospace, SFMono-Regular, Menlo, monospace';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(b.houseTier === 3 ? 'III' : 'II', b.x, badgeY - 0.5);
+            ctx.restore();
+          }
         }
 
         if (b.mutationPulse > 0) {
@@ -1370,6 +1835,8 @@ export function startGameLoop(
           ctx.stroke();
           ctx.restore();
         }
+      } else if (item.kind === 'caravan') {
+        drawTradeCaravan25D(ctx, item.caravan, state.elapsedSeconds);
       } else {
         const u = item.unit;
         const faction = factionById.get(u.factionId);
@@ -1441,12 +1908,7 @@ export function startGameLoop(
         if (u.unitClass === 'worker' && u.carryAmount > 0 && u.carryKind) {
           const packX = u.x + Math.cos(u.facing) * (u.radius * 0.68);
           const packY = u.y + Math.sin(u.facing) * (u.radius * 0.68) * OBLIQUE_Y - 6;
-          ctx.fillStyle =
-            u.carryKind === 'biomass'
-              ? '#22C55E'
-              : u.carryKind === 'ore'
-              ? '#F59E0B'
-              : '#22D3EE';
+          ctx.fillStyle = getRawResourceColor(u.carryKind);
           ctx.strokeStyle = '#090C12';
           ctx.lineWidth = 1.2;
           ctx.beginPath();
@@ -1494,8 +1956,14 @@ export function startGameLoop(
       }
     }
 
-    // 6b. Ambient & Construction Particles (sparks, dust, barracks/fort smoke, energy motes)
-    updateAndEmitAmbientParticles(frameDt, viewMinX, viewMaxX, viewMinY, viewMaxY);
+    // 6b. Ambient & Construction Particles (freeze drift while gameSpeed === 0)
+    updateAndEmitAmbientParticles(
+      state.gameSpeed === 0 ? 0 : frameDt * Math.min(2.5, state.gameSpeed),
+      viewMinX,
+      viewMaxX,
+      viewMinY,
+      viewMaxY
+    );
     for (let i = 0; i < particles.length; i++) {
       const p = particles[i];
       const t = p.age / p.duration;
@@ -1557,6 +2025,16 @@ export function startGameLoop(
           ctx.fillRect(left, barY, Math.max(1, barW * b.buildProgress), 4);
         } else if (b.selected || b.hp < b.maxHp) {
           drawHealthBar(ctx, b.x, barY, 56, b.hp / b.maxHp);
+        }
+        // Subtle Anno housing prosperity upgrade progress bar
+        if (b.isConstructed && b.buildingClass === 'house' && b.houseTier < 3 && b.upgradeProgress > 0.04) {
+          const barW = 36;
+          const left = b.x - barW / 2;
+          const upY = b.y + 16;
+          ctx.fillStyle = 'rgba(9, 12, 18, 0.85)';
+          ctx.fillRect(left - 1, upY - 1, barW + 2, 4);
+          ctx.fillStyle = b.houseTier === 2 ? '#38BDF8' : '#E5B869';
+          ctx.fillRect(left, upY, Math.max(1, barW * b.upgradeProgress), 2);
         }
       } else if (item.kind === 'unit') {
         const u = item.unit;
@@ -1818,23 +2296,68 @@ export function startGameLoop(
         ctx.strokeRect(px + 0.75, py + 0.75, TILE_SIZE - 1.5, TILE_SIZE - 1.5);
       }
 
+      // Aura radius preview for Market & School during placement
+      if (check.buildingClass === 'market' || check.buildingClass === 'school') {
+        const auraR = AURA_RADIUS_TILES * TILE_SIZE;
+        ctx.fillStyle =
+          check.buildingClass === 'market'
+            ? 'rgba(229, 184, 105, 0.07)'
+            : 'rgba(96, 165, 250, 0.07)';
+        ctx.beginPath();
+        ctx.ellipse(check.worldX, check.worldY, auraR, auraR * OBLIQUE_Y, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle =
+          check.buildingClass === 'market'
+            ? 'rgba(229, 184, 105, 0.6)'
+            : 'rgba(96, 165, 250, 0.6)';
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash([7, 5]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
       const playerFaction = factionById.get(state.playerFactionId);
-      const baked = playerFaction ? getFactionBuildingSprites(playerFaction) : null;
-      if (baked) {
-        const drawSize = getBuildingDrawSize(check.buildingClass);
-        ctx.globalAlpha = check.valid ? 0.78 : 0.46;
-        ctx.drawImage(
-          baked.buildings[check.buildingClass] as CanvasImageSource,
-          check.worldX - drawSize * BUILDING_ANCHOR_X,
-          check.worldY - drawSize * BUILDING_ANCHOR_Y,
-          drawSize,
-          drawSize
+      if (check.buildingClass === 'road' && check.tiles.length > 0) {
+        const t = check.tiles[0];
+        const age = getFactionAge(state.playerFactionId);
+        const tx = t.tx;
+        const ty = t.ty;
+        const mwT = state.mapWidth;
+        const rGrid = state.map.roads;
+        ctx.globalAlpha = check.valid ? 0.85 : 0.45;
+        drawRoadTileSegment(
+          ctx,
+          tx * TILE_SIZE,
+          ty * TILE_SIZE,
+          age,
+          playerFaction?.teamColor ?? '#38BDF8',
+          ty > 0 && rGrid[(ty - 1) * mwT + tx] > 0,
+          tx < mwT - 1 && rGrid[ty * mwT + tx + 1] > 0,
+          ty < state.mapHeight - 1 && rGrid[(ty + 1) * mwT + tx] > 0,
+          tx > 0 && rGrid[ty * mwT + tx - 1] > 0
         );
+      } else {
+        const baked = playerFaction ? getFactionBuildingSprites(playerFaction) : null;
+        if (baked) {
+          const drawSize = getBuildingDrawSize(check.buildingClass);
+          ctx.globalAlpha = check.valid ? 0.78 : 0.46;
+          ctx.drawImage(
+            baked.buildings[check.buildingClass] as CanvasImageSource,
+            check.worldX - drawSize * BUILDING_ANCHOR_X,
+            check.worldY - drawSize * BUILDING_ANCHOR_Y,
+            drawSize,
+            drawSize
+          );
+        }
       }
 
       // Status caption beneath ghost preview (non-hue-only affordance)
       ctx.globalAlpha = 1;
-      const caption = check.valid ? 'Vrij — Klik om te bouwen' : check.reason ?? 'Geblokkeerd';
+      const caption = check.valid
+        ? check.buildingClass === 'road'
+          ? 'Vrij — Klik of sleep voor weg (+45% snelheid)'
+          : 'Vrij — Klik om te bouwen'
+        : check.reason ?? 'Geblokkeerd';
       ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace';
       const tw = ctx.measureText(caption).width;
       const boxW = tw + 14;
@@ -1883,18 +2406,28 @@ export function startGameLoop(
 
   const loop = (now: number) => {
     if (destroyed) return;
-    const rawDt = Math.min(0.25, Math.max(0, (now - lastTime) / 1000));
+    const rawDt = Math.min(0.15, Math.max(0, (now - lastTime) / 1000));
     lastTime = now;
-    accumulator += rawDt;
 
-    while (accumulator >= FIXED_DT) {
-      stepSimulation(FIXED_DT);
-      accumulator -= FIXED_DT;
+    // Speed controls: Pause (0x) keeps camera/roads/building placement 100% live while freezing simulation ticks
+    if (state.gameSpeed > 0) {
+      accumulator += rawDt * state.gameSpeed;
+      let steps = 0;
+      while (accumulator >= FIXED_DT && steps < 12) {
+        stepSimulation(FIXED_DT);
+        accumulator -= FIXED_DT;
+        steps++;
+      }
+      if (steps >= 12) {
+        accumulator = 0;
+      }
+    } else {
+      accumulator = 0;
     }
 
     renderFrame(rawDt, frameCount++);
 
-    if (now - lastHudSync >= 200) {
+    if (now - lastHudSync >= 180) {
       lastHudSync = now;
       onHudSnapshot(createHudSnapshot(state, camera.zoom));
     }
@@ -1955,6 +2488,11 @@ export function startGameLoop(
     },
     setPlacementCursor: (cursor: PlacementCursorState) => {
       placementCursor = cursor;
+    },
+    setGameSpeed: (speed: GameSpeed) => {
+      state.gameSpeed = speed;
+      accumulator = 0;
+      onHudSnapshot(createHudSnapshot(state, camera.zoom));
     },
     forceHudSync: () => {
       onHudSnapshot(createHudSnapshot(state, camera.zoom));

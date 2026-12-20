@@ -1,5 +1,5 @@
 export const TILE_SIZE = 32;
-export const DEFAULT_MAP_SIZE = 80;
+export const DEFAULT_MAP_SIZE = 120;
 
 export enum TileType {
   Grass = 0,
@@ -9,7 +9,7 @@ export enum TileType {
   Rock = 4,
 }
 
-export type ResourceKind = 'biomass' | 'ore' | 'aether';
+export type ResourceKind = 'food' | 'timber' | 'stone' | 'ore' | 'aether';
 
 export interface ResourceNode {
   id: number;
@@ -39,6 +39,8 @@ export interface GameMap {
   pixelHeight: number;
   tiles: Uint8Array;
   blocked: Uint8Array; // 1 = impassable terrain or building footprint
+  roads: Uint8Array; // 0 = no road, 1 = road tile
+  roadFaction: Int8Array; // -1 = none, 0..N = faction index for era-evolving visuals
   variant: Uint8Array; // deterministic visual variation 0..255
   resources: ResourceNode[];
   spawns: SpawnPoint[];
@@ -89,9 +91,9 @@ function valueNoise2D(x: number, y: number, seed: number): number {
 
 function fbm(x: number, y: number, seed: number): number {
   return (
-    valueNoise2D(x * 0.08, y * 0.08, seed) * 0.55 +
-    valueNoise2D(x * 0.17, y * 0.17, seed + 17) * 0.30 +
-    valueNoise2D(x * 0.35, y * 0.35, seed + 53) * 0.15
+    valueNoise2D(x * 0.065, y * 0.065, seed) * 0.55 +
+    valueNoise2D(x * 0.14, y * 0.14, seed + 17) * 0.30 +
+    valueNoise2D(x * 0.30, y * 0.30, seed + 53) * 0.15
   );
 }
 
@@ -106,6 +108,11 @@ export function worldToTile(x: number, y: number, tileSize = TILE_SIZE): { tx: n
 export function isTileWalkable(map: GameMap, tx: number, ty: number): boolean {
   if (tx < 0 || ty < 0 || tx >= map.width || ty >= map.height) return false;
   return map.blocked[ty * map.width + tx] === 0;
+}
+
+export function hasRoadAtTile(map: GameMap, tx: number, ty: number): boolean {
+  if (tx < 0 || ty < 0 || tx >= map.width || ty >= map.height) return false;
+  return map.roads[ty * map.width + tx] > 0;
 }
 
 export function findNearestWalkableTile(
@@ -176,9 +183,12 @@ export function generateMap(
 
   const tiles = new Uint8Array(width * height);
   const blocked = new Uint8Array(width * height);
+  const roads = new Uint8Array(width * height);
+  const roadFaction = new Int8Array(width * height);
+  roadFaction.fill(-1);
   const variant = new Uint8Array(width * height);
 
-  // 1. Base terrain, water pools, and basalt rock outcrops
+  // 1. Base terrain: fertile valleys, forest zones, lakes, and rocky hills
   for (let ty = 0; ty < height; ty++) {
     for (let tx = 0; tx < width; tx++) {
       const idx = ty * width + tx;
@@ -192,15 +202,15 @@ export function generateMap(
       }
 
       const elev = fbm(tx, ty, seed);
-      const moisture = fbm(tx + 120, ty + 120, seed + 99);
+      const moisture = fbm(tx + 140, ty + 140, seed + 99);
 
-      if (elev < 0.29) {
+      if (elev < 0.27) {
         tiles[idx] = TileType.Water;
         blocked[idx] = 1;
-      } else if (elev > 0.74) {
+      } else if (elev > 0.76) {
         tiles[idx] = TileType.Rock;
         blocked[idx] = 1;
-      } else if (moisture > 0.57) {
+      } else if (moisture > 0.56) {
         tiles[idx] = TileType.ForestFloor;
       } else {
         tiles[idx] = TileType.Grass;
@@ -208,47 +218,47 @@ export function generateMap(
     }
   }
 
-  // 2. Fairly distributed spawn locations on a symmetric ring
+  // 2. Fairly distributed spawn locations with calmer citybuilder spacing on 120x120
   const spawns: SpawnPoint[] = [];
   const centerX = width / 2;
   const centerY = height / 2;
-  const ringRadius = Math.min(width, height) * 0.34;
+  const ringRadius = Math.min(width, height) * 0.37;
   // Player always spawns bottom-left quadrant for comfortable RTS orientation
   const baseAngle = Math.PI * 0.75;
 
   for (let i = 0; i < factionCount; i++) {
     const angle = baseAngle + (i * Math.PI * 2) / factionCount;
-    const tx = Math.max(10, Math.min(width - 11, Math.round(centerX + Math.cos(angle) * ringRadius)));
-    const ty = Math.max(10, Math.min(height - 11, Math.round(centerY + Math.sin(angle) * ringRadius)));
+    const tx = Math.max(14, Math.min(width - 15, Math.round(centerX + Math.cos(angle) * ringRadius)));
+    const ty = Math.max(14, Math.min(height - 15, Math.round(centerY + Math.sin(angle) * ringRadius)));
     const world = tileToWorldCenter(tx, ty, TILE_SIZE);
     spawns.push({ factionIndex: i, tileX: tx, tileY: ty, x: world.x, y: world.y });
 
-    // Flatten buildable clearing around each spawn
-    for (let dy = -9; dy <= 9; dy++) {
-      for (let dx = -9; dx <= 9; dx++) {
+    // Generous flat city-building plateau around each starting Town Hall
+    for (let dy = -13; dy <= 13; dy++) {
+      for (let dx = -13; dx <= 13; dx++) {
         const dist = Math.hypot(dx, dy);
-        if (dist > 9.2) continue;
+        if (dist > 13.2) continue;
         const x = tx + dx;
         const y = ty + dy;
         if (x <= 1 || y <= 1 || x >= width - 2 || y >= height - 2) continue;
         const idx = y * width + x;
         blocked[idx] = 0;
-        tiles[idx] = dist < 4.5 ? TileType.Dirt : TileType.Grass;
+        tiles[idx] = dist < 5.0 ? TileType.Dirt : TileType.Grass;
       }
     }
   }
 
-  // Guarantee broad walkable corridors from every spawn to center & neighboring spawns
+  // Guarantee broad walkable trade corridors from every spawn to center & neighboring spawns
   const midX = Math.round(centerX);
   const midY = Math.round(centerY);
   for (let i = 0; i < spawns.length; i++) {
     const s = spawns[i];
     const next = spawns[(i + 1) % spawns.length];
-    carvePath(tiles, blocked, width, height, s.tileX, s.tileY, midX, midY, 2);
-    carvePath(tiles, blocked, width, height, s.tileX, s.tileY, next.tileX, next.tileY, 2);
+    carvePath(tiles, blocked, width, height, s.tileX, s.tileY, midX, midY, 3);
+    carvePath(tiles, blocked, width, height, s.tileX, s.tileY, next.tileX, next.tileY, 3);
   }
 
-  // 3. Resource cluster placement
+  // 3. Fair 5-resource cluster placement (food, timber, stone, ore, aether)
   const resources: ResourceNode[] = [];
   const occupiedRes = new Set<number>();
   let nextResId = 1;
@@ -262,7 +272,7 @@ export function generateMap(
     amountPerNode: number
   ) => {
     let placed = 0;
-    for (let attempt = 0; attempt < count * 8 && placed < count; attempt++) {
+    for (let attempt = 0; attempt < count * 10 && placed < count; attempt++) {
       const a = rng() * Math.PI * 2;
       const r = Math.sqrt(rng()) * spread;
       const tx = Math.max(2, Math.min(width - 3, Math.round(cx + Math.cos(a) * r)));
@@ -270,11 +280,16 @@ export function generateMap(
       const idx = ty * width + tx;
       if (occupiedRes.has(idx)) continue;
 
-      // Ensure never overlapping a spawn's immediate nexus zone
-      const tooCloseToSpawn = spawns.some((s) => Math.hypot(s.tileX - tx, s.tileY - ty) < 4.6);
+      // Never overlap a spawn's immediate Town Hall plaza
+      const tooCloseToSpawn = spawns.some((s) => Math.hypot(s.tileX - tx, s.tileY - ty) < 5.2);
       if (tooCloseToSpawn) continue;
 
-      tiles[idx] = kind === 'biomass' ? TileType.ForestFloor : TileType.Dirt;
+      tiles[idx] =
+        kind === 'timber'
+          ? TileType.ForestFloor
+          : kind === 'food'
+          ? TileType.Grass
+          : TileType.Dirt;
       blocked[idx] = 0;
       occupiedRes.add(idx);
       const world = tileToWorldCenter(tx, ty, TILE_SIZE);
@@ -285,7 +300,7 @@ export function generateMap(
         tileY: ty,
         x: world.x,
         y: world.y,
-        radius: kind === 'biomass' ? 12 : 11,
+        radius: kind === 'timber' ? 12 : kind === 'food' ? 11 : 11,
         amount: amountPerNode,
         maxAmount: amountPerNode,
       });
@@ -293,31 +308,74 @@ export function generateMap(
     }
   };
 
-  // Fair starting resource clusters near every spawn (Biomass, Ore, Aether)
+  // Fair starting clusters of ALL 5 raw resources around every spawn
   for (const spawn of spawns) {
     const toCenter = Math.atan2(centerY - spawn.tileY, centerX - spawn.tileX);
-    const angles = [toCenter + 2.15, toCenter - 2.15, toCenter + Math.PI];
-    const dists = [6.4, 6.8, 7.2];
-    const specs: Array<{ kind: ResourceKind; count: number; amount: number }> = [
-      { kind: 'biomass', count: 7, amount: 250 },
-      { kind: 'ore', count: 5, amount: 350 },
-      { kind: 'aether', count: 4, amount: 300 },
+    const startingSpecs: Array<{
+      kind: ResourceKind;
+      angleOffset: number;
+      dist: number;
+      count: number;
+      spread: number;
+      amount: number;
+    }> = [
+      { kind: 'food', angleOffset: 1.05, dist: 7.5, count: 7, spread: 2.4, amount: 380 },
+      { kind: 'timber', angleOffset: -1.15, dist: 8.2, count: 9, spread: 2.8, amount: 360 },
+      { kind: 'stone', angleOffset: 2.25, dist: 8.5, count: 6, spread: 2.3, amount: 460 },
+      { kind: 'ore', angleOffset: -2.25, dist: 9.2, count: 5, spread: 2.2, amount: 420 },
+      { kind: 'aether', angleOffset: Math.PI, dist: 10.2, count: 4, spread: 2.0, amount: 360 },
     ];
-    for (let k = 0; k < specs.length; k++) {
-      const cx = spawn.tileX + Math.cos(angles[k]) * dists[k];
-      const cy = spawn.tileY + Math.sin(angles[k]) * dists[k];
-      placeCluster(cx, cy, specs[k].kind, specs[k].count, 2.2, specs[k].amount);
+
+    for (const spec of startingSpecs) {
+      const a = toCenter + spec.angleOffset;
+      const cx = spawn.tileX + Math.cos(a) * spec.dist;
+      const cy = spawn.tileY + Math.sin(a) * spec.dist;
+      placeCluster(cx, cy, spec.kind, spec.count, spec.spread, spec.amount);
     }
   }
 
-  // Contested central & expansion resource clusters
-  placeCluster(midX, midY, 'aether', 6, 3.2, 500);
-  for (let i = 0; i < 6; i++) {
-    const a = (i * Math.PI * 2) / 6 + 0.35;
+  // Contested central Aether & Ore valley
+  placeCluster(midX, midY, 'aether', 7, 3.8, 600);
+  placeCluster(midX - 7, midY + 5, 'ore', 5, 2.5, 500);
+  placeCluster(midX + 7, midY - 5, 'stone', 5, 2.5, 520);
+
+  // Inner expansion ring (10 rich clusters)
+  const innerKinds: ResourceKind[] = [
+    'food',
+    'timber',
+    'stone',
+    'ore',
+    'aether',
+    'food',
+    'timber',
+    'stone',
+    'ore',
+    'aether',
+  ];
+  for (let i = 0; i < innerKinds.length; i++) {
+    const a = (i * Math.PI * 2) / innerKinds.length + 0.25;
     const ex = Math.round(centerX + Math.cos(a) * (width * 0.21));
     const ey = Math.round(centerY + Math.sin(a) * (height * 0.21));
-    const kind: ResourceKind = i % 3 === 0 ? 'biomass' : i % 3 === 1 ? 'ore' : 'aether';
-    placeCluster(ex, ey, kind, kind === 'biomass' ? 7 : 5, 2.6, 400);
+    const kind = innerKinds[i];
+    placeCluster(
+      ex,
+      ey,
+      kind,
+      kind === 'timber' ? 8 : kind === 'food' ? 7 : 5,
+      2.8,
+      kind === 'aether' ? 480 : 450
+    );
+  }
+
+  // Outer frontier expansion ring (10 clusters for long-term Anno city expansion)
+  for (let i = 0; i < 10; i++) {
+    const a = (i * Math.PI * 2) / 10 + 0.55;
+    const ex = Math.round(centerX + Math.cos(a) * (width * 0.39));
+    const ey = Math.round(centerY + Math.sin(a) * (height * 0.39));
+    // Skip if right on top of a spawn
+    if (spawns.some((s) => Math.hypot(s.tileX - ex, s.tileY - ey) < 12)) continue;
+    const kind = innerKinds[(i + 2) % innerKinds.length];
+    placeCluster(ex, ey, kind, kind === 'timber' ? 9 : 6, 3.0, 500);
   }
 
   return {
@@ -328,6 +386,8 @@ export function generateMap(
     pixelHeight: height * TILE_SIZE,
     tiles,
     blocked,
+    roads,
+    roadFaction,
     variant,
     resources,
     spawns,

@@ -59,7 +59,7 @@ const APEX_TRAIT_TABLE: Record<CoreBase, Omit<ApexTrait, 'base' | 'source'>> = {
 
 const RESONANCE_TABLE: Record<CoreBase, { name: string; description: string; effectKey: string; value: number }> = {
   F: { name: 'Smeedijzeren Schroot', description: 'Verloren eenheden leveren +3 Erts terug aan de voorraad.', effectKey: 'ore_salvage', value: 3 },
-  V: { name: 'Parasitaire Oogst', description: '+4 Biomassa direct bij elke uitgeschakelde vijand.', effectKey: 'biomass_on_kill', value: 4 },
+  V: { name: 'Parasitaire Oogst', description: '+4 Voedsel direct bij elke uitgeschakelde vijand.', effectKey: 'biomass_on_kill', value: 4 },
   A: { name: 'Aether-Condensator', description: 'Schade met afstandseenheden laadt +2 Aether op per salvo.', effectKey: 'aether_siphon', value: 2 },
   K: { name: 'Blitz-Logistiek', description: 'Werkers lopen +12% sneller zodra gevechtseenheden trainen.', effectKey: 'worker_haste', value: 0.12 },
   S: { name: 'Versterkte Wijk', description: 'Huizen nabij torens krijgen +25% pantser en +15% HP.', effectKey: 'house_tower_armor', value: 0.25 },

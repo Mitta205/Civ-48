@@ -16,6 +16,7 @@ import {
   startAgeUpgrade,
 } from '../engine/economyAndBuild';
 import { canFactionDetectUnit } from '../engine/combat';
+import { areFactionsAtWar } from '../engine/diplomacyAndTrade';
 
 export type AiArchetypeId = 'raider' | 'fortress' | 'boomer';
 
@@ -148,19 +149,25 @@ function pickResourceKindForWorker(
   age: number
 ): ResourceKind {
   const rt = state.factionRuntime[factionId];
-  const desired =
+  const desired: Record<ResourceKind, number> =
     archetype === 'boomer'
-      ? { biomass: 0.42, ore: 0.30, aether: 0.28 }
+      ? { food: 0.24, timber: 0.24, stone: 0.2, ore: 0.16, aether: 0.16 }
       : archetype === 'fortress'
-      ? { biomass: 0.38, ore: 0.42, aether: 0.20 }
-      : { biomass: 0.48, ore: 0.36, aether: 0.16 };
+      ? { food: 0.2, timber: 0.2, stone: 0.24, ore: 0.22, aether: 0.14 }
+      : { food: 0.26, timber: 0.24, stone: 0.18, ore: 0.2, aether: 0.12 };
 
   if (age >= 2) {
-    desired.aether += 0.06;
-    desired.biomass -= 0.06;
+    desired.aether += 0.04;
+    desired.timber -= 0.04;
   }
 
-  const assigned: Record<ResourceKind, number> = { biomass: 0, ore: 0, aether: 0 };
+  const assigned: Record<ResourceKind, number> = {
+    food: 0,
+    timber: 0,
+    stone: 0,
+    ore: 0,
+    aether: 0,
+  };
   for (const w of workers) {
     if ((w.order === 'gather' || w.order === 'return') && w.carryKind) {
       assigned[w.carryKind]++;
@@ -168,13 +175,13 @@ function pickResourceKindForWorker(
   }
 
   const totalWorkers = Math.max(1, workers.length);
-  const kinds: ResourceKind[] = ['biomass', 'ore', 'aether'];
-  let bestKind: ResourceKind = 'biomass';
+  const kinds: ResourceKind[] = ['food', 'timber', 'stone', 'ore', 'aether'];
+  let bestKind: ResourceKind = 'timber';
   let bestNeed = -Infinity;
 
   for (const kind of kinds) {
     const workerDeficit = desired[kind] - assigned[kind] / totalWorkers;
-    const stockPenalty = rt.resources[kind] / 450;
+    const stockPenalty = rt.resources[kind] / 520;
     const score = workerDeficit * 2.2 - stockPenalty;
     if (score > bestNeed) {
       bestNeed = score;
@@ -239,6 +246,7 @@ function chooseEnemyTargetBuilding(state: GameWorldState, factionId: string, fro
   let bestScore = Infinity;
   for (const b of state.buildings) {
     if (b.factionId === factionId || b.hp <= 0) continue;
+    if (!areFactionsAtWar(state, factionId, b.factionId)) continue;
     const dist = Math.hypot(b.x - fromX, b.y - fromY);
     const priorityBias =
       b.buildingClass === 'nexus' ? -220 : b.buildingClass === 'fort' || b.buildingClass === 'barracks' ? -120 : 0;
@@ -306,11 +314,12 @@ export function stepNpcUtilityAi(state: GameWorldState): void {
       }
     }
 
-    // 2. Check base defense threat
+    // 2. Check base defense threat (only warring factions)
     let intruder: UnitEntity | null = null;
     let bestThreatDist = TILE_SIZE * 12;
     for (const u of state.units) {
       if (u.factionId === faction.id || u.hp <= 0) continue;
+      if (!areFactionsAtWar(state, faction.id, u.factionId)) continue;
       if (!canFactionDetectUnit(state, faction.id, u)) continue;
       const d = Math.hypot(u.x - nexus.x, u.y - nexus.y);
       if (d < bestThreatDist) {
@@ -356,17 +365,40 @@ export function stepNpcUtilityAi(state: GameWorldState): void {
       }
     }
 
-    // 5. Archetype-Driven Building Placement
+    // 5. Archetype-Driven Citybuilder & Military Placement
     const savingHard =
       wantsSaveForAge &&
       !intruder &&
       nextAge !== null &&
-      runtime.resources.biomass >= nextAge.cost.biomass * 0.55;
+      runtime.resources.food >= (nextAge.cost.food ?? 0) * 0.55;
 
     if (!savingHard) {
+      // Citybuilder economy chain: Farm, LumberCamp, Workshop, Market, School, Artisan, Foundry
+      const countOf = (cls: BuildingClass) => myBuildings.filter((b) => b.buildingClass === cls).length;
+      const economyPlan: Array<{ cls: BuildingClass; target: number; minAge: number }> = [
+        { cls: 'farm', target: 1, minAge: 1 },
+        { cls: 'lumberCamp', target: 1, minAge: 1 },
+        { cls: 'workshop', target: 1, minAge: 1 },
+        { cls: 'market', target: 1, minAge: 1 },
+        { cls: 'quarryMine', target: 1, minAge: 1 },
+        { cls: 'school', target: 1, minAge: 2 },
+        { cls: 'artisan', target: 1, minAge: 2 },
+        { cls: 'foundry', target: 1, minAge: 3 },
+      ];
+      for (const item of economyPlan) {
+        if (age < item.minAge) continue;
+        if (countOf(item.cls) < item.target && canAfford(runtime.resources, ageMod.buildings[item.cls].cost)) {
+          const pos = findPlacementNear(state, faction.id, item.cls, nexus.x, nexus.y, toCenter + Math.PI * 0.5, 4, 12);
+          if (pos) {
+            placeBuildingBlueprint(state, faction.id, item.cls, pos.x, pos.y);
+            break;
+          }
+        }
+      }
+
       // Fortress: prioritize defensive towers around resources
-      const desiredTowers = arch === 'fortress' ? (age === 1 ? 2 : age === 2 ? 4 : 5) : arch === 'boomer' ? (age >= 2 ? 1 : 0) : 0;
-      if (towerList.length < desiredTowers && canAfford(runtime.resources, ageMod.buildings.tower.cost)) {
+      const desiredTowers = arch === 'fortress' ? (age === 1 ? 0 : age === 2 ? 3 : 4) : arch === 'boomer' ? (age >= 2 ? 1 : 0) : 0;
+      if (age >= 2 && towerList.length < desiredTowers && canAfford(runtime.resources, ageMod.buildings.tower.cost)) {
         const anchor = arch === 'fortress' ? findTowerAnchor(state, nexus, towerList) : { x: nexus.x, y: nexus.y };
         const pos = findPlacementNear(state, faction.id, 'tower', anchor.x, anchor.y, toCenter, 3, 9);
         if (pos) placeBuildingBlueprint(state, faction.id, 'tower', pos.x, pos.y);
@@ -420,12 +452,18 @@ export function stepNpcUtilityAi(state: GameWorldState): void {
       }
     }
 
-    // 7. Opportunistic engagement for marching attackers + Coordinated Attack Waves
+    // 7. Opportunistic engagement for marching attackers + Coordinated Attack Waves (War only)
     for (const u of combatUnits) {
       if (u.order === 'attack' && u.attackTargetKind === 'building') {
         const nearEnemy = state.unitHash
           .queryRadius(u.x, u.y, TILE_SIZE * 4.5)
-          .find((e) => e.factionId !== faction.id && e.hp > 0 && canFactionDetectUnit(state, faction.id, e));
+          .find(
+            (e) =>
+              e.factionId !== faction.id &&
+              e.hp > 0 &&
+              areFactionsAtWar(state, faction.id, e.factionId) &&
+              canFactionDetectUnit(state, faction.id, e)
+          );
         if (nearEnemy) {
           u.attackTargetKind = 'unit';
           u.attackTargetId = nearEnemy.id;

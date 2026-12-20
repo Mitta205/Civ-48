@@ -127,7 +127,8 @@ export function findPathAStar(
   startY: number,
   goalX: number,
   goalY: number,
-  maxExpandedNodes = 1200
+  maxExpandedNodes = 1200,
+  roadCostFactor = 0.72
 ): Vec2[] {
   const startRaw = worldToTile(startX, startY, map.tileSize);
   const goalRaw = worldToTile(goalX, goalY, map.tileSize);
@@ -190,7 +191,9 @@ export function findPathAStar(
       const nIdx = ny * w + nx;
       if (stateBuf[nIdx] === 2) continue;
 
-      const tentativeG = curG + stepCost;
+      // Prefer road tiles so units and especially trade caravans follow the road network
+      const roadFactor = map.roads[nIdx] > 0 ? roadCostFactor : 1.0;
+      const tentativeG = curG + stepCost * roadFactor;
       if (tentativeG < gScoreBuf[nIdx]) {
         cameFromBuf[nIdx] = current;
         gScoreBuf[nIdx] = tentativeG;
@@ -291,6 +294,16 @@ export function stepUnitMovement<T extends MovableUnit>(
   let desiredVx = 0;
   let desiredVy = 0;
 
+  // +45% movement speed bonus on constructed road tiles
+  const curTile = worldToTile(unit.x, unit.y, map.tileSize);
+  const onRoad =
+    curTile.tx >= 0 &&
+    curTile.ty >= 0 &&
+    curTile.tx < map.width &&
+    curTile.ty < map.height &&
+    map.roads[curTile.ty * map.width + curTile.tx] > 0;
+  const effectiveSpeed = onRoad ? unit.speed * 1.45 : unit.speed;
+
   if (unit.moving && unit.pathIndex < unit.path.length) {
     const wp = unit.path[unit.pathIndex];
     const dx = wp.x - unit.x;
@@ -307,8 +320,8 @@ export function stepUnitMovement<T extends MovableUnit>(
         unit.pathIndex = 0;
       }
     } else {
-      desiredVx = (dx / dist) * unit.speed;
-      desiredVy = (dy / dist) * unit.speed;
+      desiredVx = (dx / dist) * effectiveSpeed;
+      desiredVy = (dy / dist) * effectiveSpeed;
     }
   }
 
@@ -330,7 +343,7 @@ export function stepUnitMovement<T extends MovableUnit>(
       const overlap = (minDist - dist) / minDist;
       const nx = distSq < 0.001 ? Math.cos(unit.id * 1.7) : dx / dist;
       const ny = distSq < 0.001 ? Math.sin(unit.id * 1.7) : dy / dist;
-      const strength = unit.moving ? unit.speed * 1.15 : unit.speed * 0.72;
+      const strength = unit.moving ? effectiveSpeed * 1.15 : effectiveSpeed * 0.72;
       sepX += nx * overlap * strength;
       sepY += ny * overlap * strength;
     }
@@ -339,7 +352,7 @@ export function stepUnitMovement<T extends MovableUnit>(
   const targetVx = desiredVx + sepX;
   const targetVy = desiredVy + sepY;
   const totalSpeed = Math.hypot(targetVx, targetVy);
-  const maxAllowed = unit.speed * 1.12;
+  const maxAllowed = effectiveSpeed * 1.12;
   const scale = totalSpeed > maxAllowed ? maxAllowed / totalSpeed : 1;
 
   // Smooth velocity blend for organic movement feel

@@ -4,6 +4,7 @@ import {
   AgeTier,
   BaseVectorMap,
   BuildingBlueprint,
+  BuildingCategory,
   BuildingClass,
   CIV48String,
   CORE_BASES,
@@ -124,9 +125,9 @@ const UNIT_BASELINES: Record<UnitClass, UnitBaseline> = {
     speed: 3.2,
     range: 1.0,
     vision: 6.5,
-    trainTime: 12,
-    cost: { biomass: 45, ore: 5, aether: 0 },
-    countersText: 'Oogst Biomassa, Erts & Aether; bouwt structuren',
+    trainTime: 11,
+    cost: { food: 40, timber: 10 },
+    countersText: 'Oogst Voedsel, Hout, Steen, Erts & Aether; bouwt structuren',
     unlockAge: 1,
   },
   vanguard: {
@@ -140,7 +141,7 @@ const UNIT_BASELINES: Record<UnitClass, UnitBaseline> = {
     range: 1.2,
     vision: 7.0,
     trainTime: 16,
-    cost: { biomass: 45, ore: 35, aether: 0 },
+    cost: { food: 45, timber: 20, ore: 25 },
     countersText: '+50% bonusschade tegen Flanker',
     unlockAge: 1,
   },
@@ -155,7 +156,7 @@ const UNIT_BASELINES: Record<UnitClass, UnitBaseline> = {
     range: 1.3,
     vision: 8.5,
     trainTime: 18,
-    cost: { biomass: 50, ore: 30, aether: 10 },
+    cost: { food: 50, materials: 16, ore: 20 },
     countersText: '+50% bonusschade tegen Ranged & Apex',
     unlockAge: 2,
   },
@@ -170,7 +171,7 @@ const UNIT_BASELINES: Record<UnitClass, UnitBaseline> = {
     range: 5.5,
     vision: 9.0,
     trainTime: 17,
-    cost: { biomass: 30, ore: 25, aether: 25 },
+    cost: { food: 35, timber: 28, aether: 18 },
     countersText: 'Kite-voordeel & +35% bonusschade tegen Vanguard',
     unlockAge: 1,
   },
@@ -184,8 +185,8 @@ const UNIT_BASELINES: Record<UnitClass, UnitBaseline> = {
     speed: 2.6,
     range: 2.6,
     vision: 9.5,
-    trainTime: 32,
-    cost: { biomass: 75, ore: 90, aether: 65 },
+    trainTime: 30,
+    cost: { food: 70, alloys: 28, aether: 55, gold: 75 },
     countersText: '+80% tegen gebouwen · Unieke Chromosoom-3 eigenschap',
     unlockAge: 3,
   },
@@ -198,6 +199,21 @@ const AGE_STAT_SCALE: Record<AgeTier, number> = {
   4: 1.3,
   5: 1.44,
 };
+
+function scaleUnitCost(baseCost: ResourceCost, mult: number, m: BaseVectorMap): ResourceCost {
+  const out: ResourceCost = {};
+  if (baseCost.food) out.food = Math.round(baseCost.food * mult * (0.9 + 0.1 * m.V));
+  if (baseCost.timber) out.timber = Math.round(baseCost.timber * mult * (0.9 + 0.1 * m.V));
+  if (baseCost.stone) out.stone = Math.round(baseCost.stone * mult * (0.9 + 0.1 * m.S));
+  if (baseCost.ore) out.ore = Math.round(baseCost.ore * mult * (0.9 + 0.1 * m.F));
+  if (baseCost.aether) out.aether = Math.round(baseCost.aether * mult * (0.9 + 0.1 * m.A));
+  if (baseCost.materials) out.materials = Math.round(baseCost.materials * mult * (0.9 + 0.1 * m.S));
+  if (baseCost.alloys) out.alloys = Math.round(baseCost.alloys * mult * (0.9 + 0.1 * m.F));
+  if (baseCost.consumerGoods) out.consumerGoods = Math.round(baseCost.consumerGoods * mult);
+  if (baseCost.gold) out.gold = Math.round(baseCost.gold * mult * (1.08 - 0.08 * m.O));
+  if (baseCost.knowledge) out.knowledge = Math.round(baseCost.knowledge * mult);
+  return out;
+}
 
 function buildUnitBlueprint(
   unitClass: UnitClass,
@@ -266,12 +282,7 @@ function buildUnitBlueprint(
     clamp(Math.pow(powerIndex, 0.65) * oikosDiscount, 0.8, 1.45).toFixed(3)
   );
 
-  // Subtle economy resource affinity skew (V -> Biomass, F -> Ore, A -> Aether)
-  const cost: ResourceCost = {
-    biomass: Math.round(base.cost.biomass * costMultiplier * (0.9 + 0.1 * m.V)),
-    ore: Math.round(base.cost.ore * costMultiplier * (0.9 + 0.1 * m.F)),
-    aether: Math.round(base.cost.aether * costMultiplier * (0.9 + 0.1 * m.A)),
-  };
+  const cost = scaleUnitCost(base.cost, costMultiplier, m);
 
   return {
     unitClass,
@@ -308,6 +319,7 @@ function buildBuildings(
 
   const mk = (
     buildingClass: BuildingClass,
+    category: BuildingCategory,
     name: string,
     roleLabel: string,
     hp: number,
@@ -318,14 +330,17 @@ function buildBuildings(
     atk: number,
     range: number,
     cost: ResourceCost,
-    unlockAge: AgeTier
+    unlockAge: AgeTier,
+    chainLabel?: string
   ): BuildingBlueprint => ({
     buildingClass,
+    category,
     name,
     roleLabel,
+    chainLabel,
     hp: Math.round(hp * s * hpFactor),
     armor: Math.round(armor * (0.75 + 0.25 * m.F)),
-    buildTime: Math.max(8, Math.round(buildTime / buildSpeed)),
+    buildTime: buildingClass === 'road' ? 1 : Math.max(6, Math.round(buildTime / buildSpeed)),
     vision: Number((vision * (0.85 + 0.15 * m.N)).toFixed(1)),
     populationProvided: pop,
     attackDamage: atk > 0 ? Math.round(atk * s * (0.75 + 0.25 * m.A)) : 0,
@@ -334,14 +349,255 @@ function buildBuildings(
     unlockAge,
   });
 
-  const housePop = 5 + (m.O > 1.12 || m.V > 1.15 ? 2 : 0);
+  const housePop = 6 + (m.O > 1.12 || m.V > 1.15 ? 2 : 0);
+  const roadLabel =
+    age === 1
+      ? 'Zandpad (+45% snelheid)'
+      : age === 2
+      ? 'Grindweg (+45% snelheid)'
+      : age === 3
+      ? 'Kasseienweg (+45% snelheid)'
+      : age === 4
+      ? 'Steenweg (+45% snelheid)'
+      : 'Moderne Weg (+45% snelheid)';
 
   return {
-    nexus: mk('nexus', 'Nexus Citadel', 'Hoofdgebouw & Opslag', 1400, 6, 60, 12, 10, 12, 6, { biomass: 0, ore: 300, aether: 100 }, 1),
-    house: mk('house', 'Woonkwartier', `+${housePop} Populatie`, 320, 2, 16, 6, housePop, 0, 0, { biomass: 35, ore: 25, aether: 0 }, 1),
-    barracks: mk('barracks', 'Kazerne', 'Traint Infanterie & Cavalerie', 750, 4, 28, 8, 0, 0, 0, { biomass: 40, ore: 110, aether: 20 }, 1),
-    tower: mk('tower', 'Wachttoren', 'Verdediging & Zicht', 540, 5, 24, 13, 0, 18, 7.5, { biomass: 0, ore: Math.round(85 * wallMult), aether: Math.round(35 * wallMult) }, 2),
-    fort: mk('fort', 'Fort Bastion', 'Apex-Productie & Vesting', 1850, 9, 55, 13, 5, 30, 8.5, { biomass: 50, ore: Math.round(240 * wallMult), aether: Math.round(130 * wallMult) }, 3),
+    // 1. Burgerij
+    nexus: mk(
+      'nexus',
+      'citizens',
+      'Stadhuis',
+      'Hoofdgebouw, Opslag & Werkers',
+      1450,
+      6,
+      54,
+      13,
+      10,
+      12,
+      6,
+      { timber: 140, stone: 120, materials: 35 },
+      1
+    ),
+    house: mk(
+      'house',
+      'citizens',
+      'Woonkwartier',
+      `+${housePop} Pop · Belasting · T1→T3`,
+      340,
+      2,
+      14,
+      6.5,
+      housePop,
+      0,
+      0,
+      { timber: 35, stone: 15 },
+      1,
+      'Verbruikt Voedsel + Welvaart → Goud'
+    ),
+    road: mk(
+      'road',
+      'citizens',
+      'Weg',
+      roadLabel,
+      80,
+      0,
+      1,
+      2,
+      0,
+      0,
+      0,
+      { stone: 2 },
+      1,
+      '+45% eenheidsnelheid op weg-tiles'
+    ),
+
+    // 2. Industrie & Ketens
+    farm: mk(
+      'farm',
+      'industry',
+      'Boerderij',
+      'Produceert Voedsel',
+      360,
+      1,
+      16,
+      7,
+      0,
+      0,
+      0,
+      { timber: 45, food: 10 },
+      1,
+      '+Voedsel / sec'
+    ),
+    lumberCamp: mk(
+      'lumberCamp',
+      'industry',
+      'Boswachterij',
+      'Produceert Hout',
+      380,
+      2,
+      16,
+      7,
+      0,
+      0,
+      0,
+      { timber: 30, stone: 15 },
+      1,
+      '+Hout / sec'
+    ),
+    quarryMine: mk(
+      'quarryMine',
+      'industry',
+      'Groeve & Mijn',
+      'Wint Steen & Erts',
+      460,
+      3,
+      20,
+      7.5,
+      0,
+      0,
+      0,
+      { timber: 50, stone: 20 },
+      1,
+      '+Steen & +Erts / sec'
+    ),
+    workshop: mk(
+      'workshop',
+      'industry',
+      'Werkplaats',
+      'Verwerkt Bouwmaterialen',
+      520,
+      3,
+      22,
+      7.5,
+      0,
+      0,
+      0,
+      { timber: 65, stone: 45 },
+      1,
+      'Hout + Steen/Erts → Materialen'
+    ),
+    artisan: mk(
+      'artisan',
+      'industry',
+      'Ambachtshuis',
+      'Maakt Welvaartsgoederen',
+      480,
+      2,
+      22,
+      7.5,
+      0,
+      0,
+      0,
+      { timber: 55, stone: 35, materials: 25 },
+      2,
+      'Voedsel + Hout/Aether → Welvaart'
+    ),
+    foundry: mk(
+      'foundry',
+      'industry',
+      'Smelterij',
+      'Smeedt Staal & Legeringen',
+      740,
+      5,
+      28,
+      8.5,
+      0,
+      0,
+      0,
+      { stone: 80, ore: 65, materials: 45 },
+      3,
+      'Erts + Hout/Aether → Legeringen'
+    ),
+
+    // 3. Wetenschap & Handel
+    market: mk(
+      'market',
+      'scienceTrade',
+      'Marktplaats',
+      'Belasting- & Handelsaura (9t)',
+      560,
+      3,
+      22,
+      9.5,
+      0,
+      0,
+      0,
+      { timber: 60, stone: 40, materials: 15 },
+      1,
+      '+30% Belasting & Huis-Evolutie'
+    ),
+    school: mk(
+      'school',
+      'scienceTrade',
+      'Dorpsschool',
+      'Genereert Kennis per Woonhuis',
+      540,
+      3,
+      24,
+      9.5,
+      0,
+      0,
+      0,
+      { timber: 55, stone: 50, materials: 25 },
+      1,
+      '+Kennis · L1→L3 & Doctrine'
+    ),
+
+    // 4. Defensie
+    barracks: mk(
+      'barracks',
+      'defense',
+      'Kazerne',
+      'Traint Infanterie & Cavalerie',
+      780,
+      4,
+      26,
+      8.5,
+      0,
+      0,
+      0,
+      { timber: 60, stone: 55, ore: 30 },
+      1
+    ),
+    tower: mk(
+      'tower',
+      'defense',
+      'Wachttoren',
+      'Verdediging & Zicht',
+      560,
+      5,
+      22,
+      13.5,
+      0,
+      18,
+      7.5,
+      {
+        stone: Math.round(70 * wallMult),
+        materials: Math.round(20 * wallMult),
+        aether: Math.round(20 * wallMult),
+      },
+      2
+    ),
+    fort: mk(
+      'fort',
+      'defense',
+      'Fort Bastion',
+      'Apex-Productie & Vesting',
+      1900,
+      9,
+      50,
+      14,
+      5,
+      30,
+      8.5,
+      {
+        stone: Math.round(140 * wallMult),
+        materials: Math.round(55 * wallMult),
+        alloys: Math.round(28 * wallMult),
+        aether: Math.round(60 * wallMult),
+      },
+      3
+    ),
   };
 }
 
@@ -382,7 +638,7 @@ export function buildFactionProfile(dnaInput: CIV48String): FactionProfile {
       gatherRateMult: Number((multipliers.O * econPenalty).toFixed(2)),
       carryCapacityBonus: Math.round((multipliers.O - 0.85) * 10),
       buildSpeedMult: Number((0.75 + 0.25 * (multipliers.S * 0.5 + multipliers.O * 0.5)).toFixed(2)),
-      housePopBonus: buildings.house.populationProvided - 5,
+      housePopBonus: buildings.house.populationProvided - 6,
       ageUpgradeCostMult: Number(
         clamp(core.culture.ageUpgradeCostMult * (1.1 - 0.1 * multipliers.A), 0.75, 1.2).toFixed(2)
       ),

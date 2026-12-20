@@ -155,31 +155,77 @@ export function formatMaskedDnaString(
    1. SHARED VISUAL HELPERS (Resource Icons, DNA Base Glyph, Texture Swatch)
    ============================================================================ */
 
-export type ResourceKind = 'biomass' | 'ore' | 'aether' | 'pop';
+export type ResourceIconKind =
+  | 'food'
+  | 'timber'
+  | 'stone'
+  | 'ore'
+  | 'aether'
+  | 'materials'
+  | 'alloys'
+  | 'consumerGoods'
+  | 'gold'
+  | 'knowledge'
+  | 'happiness'
+  | 'pop';
 
 export function ResourceIcon({
   kind,
   className = 'w-4 h-4',
 }: {
-  kind: ResourceKind;
+  kind: ResourceIconKind;
   className?: string;
 }) {
-  if (kind === 'biomass') {
+  if (kind === 'food') {
     return (
       <svg viewBox="0 0 16 16" fill="none" className={className} aria-hidden="true">
         <path
-          d="M13.2 2.8C9.2 2.6 5.4 4.3 3.9 7.8C3.2 9.4 3.4 11.1 4.4 12.1C5.4 13.1 7.1 13.3 8.7 12.6C12.2 11.1 13.9 7.3 13.7 3.3L13.2 2.8Z"
-          fill="#246B48"
-          stroke="#6EE7B7"
-          strokeWidth="1.2"
+          d="M8 14V3.5M8 11C5.6 10.6 4.2 9.1 4.2 7.2C6.1 7.2 7.5 8.5 8 11ZM8 8.2C10.4 7.8 11.8 6.3 11.8 4.4C9.9 4.4 8.5 5.7 8 8.2ZM8 5.6C6.2 5.2 5.2 4 5.2 2.4C6.8 2.4 7.7 3.6 8 5.6Z"
+          fill="#CA8A04"
+          stroke="#FDE047"
+          strokeWidth="1.1"
           strokeLinejoin="round"
         />
-        <path
-          d="M3.2 13.2C5.4 10.9 8.1 8.4 11.5 5.4"
-          stroke="#A7F3D0"
-          strokeWidth="1.2"
-          strokeLinecap="round"
+      </svg>
+    );
+  }
+  if (kind === 'timber') {
+    return (
+      <svg viewBox="0 0 16 16" fill="none" className={className} aria-hidden="true">
+        <rect
+          x="2.2"
+          y="7.8"
+          width="11.6"
+          height="4.6"
+          rx="1.8"
+          fill="#784722"
+          stroke="#D99B58"
+          strokeWidth="1.1"
         />
+        <rect
+          x="3.6"
+          y="3.6"
+          width="8.8"
+          height="4.2"
+          rx="1.6"
+          fill="#925A2B"
+          stroke="#E5B869"
+          strokeWidth="1.1"
+        />
+      </svg>
+    );
+  }
+  if (kind === 'stone') {
+    return (
+      <svg viewBox="0 0 16 16" fill="none" className={className} aria-hidden="true">
+        <path
+          d="M2.4 11.5L4.6 5.2L9.8 3.6L13.6 7.4L12.1 12.6L5.8 13.2L2.4 11.5Z"
+          fill="#64748B"
+          stroke="#E2E8F0"
+          strokeWidth="1.15"
+          strokeLinejoin="round"
+        />
+        <path d="M4.6 5.2L8.4 8.2L13.6 7.4" stroke="#CBD5E1" strokeWidth="1" />
       </svg>
     );
   }
@@ -189,13 +235,13 @@ export function ResourceIcon({
         <path
           d="M2.5 11.6L5.1 4.4L10.6 3.1L13.8 6.9L12.3 12.6L6.2 13.4L2.5 11.6Z"
           fill="#4A5568"
-          stroke="#E2E8F0"
+          stroke="#F59E0B"
           strokeWidth="1.15"
           strokeLinejoin="round"
         />
         <path
           d="M5.1 4.4L8.6 8.2L13.8 6.9M8.6 8.2L6.2 13.4"
-          stroke="#CBD5E1"
+          stroke="#FBBF24"
           strokeWidth="1"
           strokeLinejoin="round"
         />
@@ -216,6 +262,75 @@ export function ResourceIcon({
       </svg>
     );
   }
+  if (kind === 'materials') {
+    return (
+      <svg viewBox="0 0 16 16" fill="none" className={className} aria-hidden="true">
+        <rect x="2.2" y="8.2" width="5.4" height="4.6" fill="#B45309" stroke="#FCD34D" strokeWidth="1" />
+        <rect x="8.4" y="8.2" width="5.4" height="4.6" fill="#B45309" stroke="#FCD34D" strokeWidth="1" />
+        <rect x="5.2" y="3.2" width="5.6" height="4.6" fill="#D97706" stroke="#FEF08A" strokeWidth="1" />
+      </svg>
+    );
+  }
+  if (kind === 'alloys') {
+    return (
+      <svg viewBox="0 0 16 16" fill="none" className={className} aria-hidden="true">
+        <path
+          d="M3 11.2L5.2 5.4H10.8L13 11.2H3Z"
+          fill="#475569"
+          stroke="#93C5FD"
+          strokeWidth="1.2"
+          strokeLinejoin="round"
+        />
+        <path d="M5.6 8.2H10.4" stroke="#E0F2FE" strokeWidth="1.2" strokeLinecap="round" />
+      </svg>
+    );
+  }
+  if (kind === 'consumerGoods') {
+    return (
+      <svg viewBox="0 0 16 16" fill="none" className={className} aria-hidden="true">
+        <path
+          d="M4.2 5.8H11.8L11.1 13.2H4.9L4.2 5.8Z"
+          fill="#7E22CE"
+          stroke="#E9D5FF"
+          strokeWidth="1.15"
+          strokeLinejoin="round"
+        />
+        <path d="M5.8 5.8V4.4C5.8 3.2 6.8 2.4 8 2.4C9.2 2.4 10.2 3.2 10.2 4.4V5.8" stroke="#F3E8FF" strokeWidth="1.15" />
+      </svg>
+    );
+  }
+  if (kind === 'gold') {
+    return (
+      <svg viewBox="0 0 16 16" fill="none" className={className} aria-hidden="true">
+        <circle cx="8" cy="8" r="5.6" fill="#B45309" stroke="#FDE047" strokeWidth="1.3" />
+        <circle cx="8" cy="8" r="2.8" fill="#FACC15" fillOpacity="0.6" />
+      </svg>
+    );
+  }
+  if (kind === 'knowledge') {
+    return (
+      <svg viewBox="0 0 16 16" fill="none" className={className} aria-hidden="true">
+        <path
+          d="M2.4 4.2C4.4 3.4 6.4 3.8 8 5C9.6 3.8 11.6 3.4 13.6 4.2V12.2C11.6 11.4 9.6 11.8 8 13C6.4 11.8 4.4 11.4 2.4 12.2V4.2Z"
+          fill="#1D4ED8"
+          stroke="#93C5FD"
+          strokeWidth="1.15"
+          strokeLinejoin="round"
+        />
+        <path d="M8 5V13" stroke="#DBEAFE" strokeWidth="1" />
+      </svg>
+    );
+  }
+  if (kind === 'happiness') {
+    return (
+      <svg viewBox="0 0 16 16" fill="none" className={className} aria-hidden="true">
+        <circle cx="8" cy="8" r="5.6" fill="#065F46" stroke="#6EE7B7" strokeWidth="1.2" />
+        <circle cx="6" cy="6.8" r="0.85" fill="#A7F3D0" />
+        <circle cx="10" cy="6.8" r="0.85" fill="#A7F3D0" />
+        <path d="M5.4 9.6C6.1 10.8 7 11.2 8 11.2C9 11.2 9.9 10.8 10.6 9.6" stroke="#A7F3D0" strokeWidth="1.2" strokeLinecap="round" />
+      </svg>
+    );
+  }
   return (
     <svg viewBox="0 0 16 16" fill="none" className={className} aria-hidden="true">
       <circle cx="8" cy="5.2" r="2.6" fill="#E5B869" />
@@ -227,6 +342,23 @@ export function ResourceIcon({
     </svg>
   );
 }
+
+const RESOURCE_COST_META: Array<{
+  kind: keyof ResourceCost;
+  okClass: string;
+  label: string;
+}> = [
+  { kind: 'food', okClass: 'text-amber-200', label: 'Voedsel' },
+  { kind: 'timber', okClass: 'text-amber-400', label: 'Hout' },
+  { kind: 'stone', okClass: 'text-slate-200', label: 'Steen' },
+  { kind: 'ore', okClass: 'text-orange-300', label: 'Erts' },
+  { kind: 'aether', okClass: 'text-sky-300', label: 'Aether' },
+  { kind: 'materials', okClass: 'text-yellow-300', label: 'Materialen' },
+  { kind: 'alloys', okClass: 'text-blue-200', label: 'Legeringen' },
+  { kind: 'consumerGoods', okClass: 'text-fuchsia-300', label: 'Welvaart' },
+  { kind: 'gold', okClass: 'text-[#F5D692]', label: 'Goud' },
+  { kind: 'knowledge', okClass: 'text-sky-200', label: 'Kennis' },
+];
 
 export function ResourceCostInline({
   cost,
@@ -242,36 +374,27 @@ export function ResourceCostInline({
   const iconSize = compact ? 'w-3 h-3' : 'w-3.5 h-3.5';
   const textSize = compact ? 'text-[10px]' : 'text-[11px]';
 
-  const items: Array<{
-    kind: 'biomass' | 'ore' | 'aether';
-    value: number;
-    okClass: string;
-    label: string;
-  }> = [
-    { kind: 'biomass', value: cost.biomass, okClass: 'text-emerald-300', label: 'Biomassa' },
-    { kind: 'ore', value: cost.ore, okClass: 'text-[#E2E8F0]', label: 'Erts' },
-    { kind: 'aether', value: cost.aether, okClass: 'text-sky-300', label: 'Aether' },
-  ];
-
   return (
     <div
       className={`flex items-center flex-wrap ${
-        compact ? 'gap-1.5' : 'gap-2.5'
+        compact ? 'gap-x-1.5 gap-y-0.5' : 'gap-x-2.5 gap-y-1'
       } font-mono tabular-nums ${textSize}`}
     >
-      {items.map((item) => {
-        if (!showZero && item.value <= 0) return null;
-        const sufficient = !resources || resources[item.kind] >= item.value;
+      {RESOURCE_COST_META.map((item) => {
+        const value = cost[item.kind] ?? 0;
+        if (!showZero && value <= 0) return null;
+        const avail = resources ? (resources[item.kind] ?? 0) : Infinity;
+        const sufficient = !resources || avail >= value;
         return (
           <span
             key={item.kind}
-            title={`${item.label}: ${item.value}`}
-            className={`inline-flex items-center gap-1 whitespace-nowrap ${
+            title={`${item.label}: ${value}`}
+            className={`inline-flex items-center gap-0.5 whitespace-nowrap ${
               sufficient ? item.okClass : 'text-rose-400 font-semibold'
             }`}
           >
             <ResourceIcon kind={item.kind} className={iconSize} />
-            <span>{item.value}</span>
+            <span>{value}</span>
           </span>
         );
       })}
@@ -1232,7 +1355,18 @@ export function ChromosomeMatrix(props: ChromosomeMatrixProps) {
    ============================================================================ */
 
 const UNIT_ORDER: readonly UnitClass[] = ['worker', 'vanguard', 'flanker', 'ranged', 'apex'];
-const BUILDING_ORDER: readonly BuildingClass[] = ['nexus', 'house', 'barracks', 'tower', 'fort'];
+const BUILDING_ORDER: readonly BuildingClass[] = [
+  'nexus',
+  'house',
+  'farm',
+  'workshop',
+  'market',
+  'school',
+  'foundry',
+  'barracks',
+  'tower',
+  'fort',
+];
 
 function VectorStrengthBars({ multipliers }: { multipliers: BaseVectorMap }) {
   return (

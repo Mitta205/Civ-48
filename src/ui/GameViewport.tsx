@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Crosshair } from 'lucide-react';
-import { BuildingClass, MatchParticipant, UnitClass } from '../dna/genomeTypes';
+import { BuildingClass, GameSpeed, MatchParticipant, UnitClass } from '../dna/genomeTypes';
 import { bakeFactionSprites } from '../dna/spriteBaker';
 import {
   GameWorldState,
@@ -18,12 +18,43 @@ import {
   getBuildingUnlockAge,
   issueContextRightClickOrder,
   placeBuildingBlueprint,
+  placeRoadTile,
   startAgeUpgrade,
 } from '../engine/economyAndBuild';
+import {
+  BuildingDoctrineId,
+  researchTechNode,
+  setBuildingDoctrine,
+  upgradeBuildingLevel,
+} from '../engine/researchSystem';
+import {
+  TechBranchId,
+  createDefaultTechModifiers,
+  generateFactionTechTree,
+} from '../dna/techTreeGenerator';
 import { GameLoopController, startGameLoop } from '../engine/gameLoop';
+import { SpotTradeResult, TradableGoodKey, executeSpotTrade } from '../engine/marketSim';
+import {
+  AutoTradeGoodRule,
+  DiplomaticActionResult,
+  adoptXenogeneticPatent,
+  declareDiplomaticWar,
+  proposePeaceTreaty,
+  respondToTributeDemand,
+  sendDiplomaticGift,
+  toggleAllianceTreaty,
+  toggleNonAggressionPact,
+  toggleScienceTreaty,
+  toggleTradeEmbargo,
+  toggleTradeTreaty,
+  updateAutoTradeRule,
+} from '../engine/diplomacyAndTrade';
 import { CommandHud } from './CommandHud';
+import { DiplomacyModal } from './DiplomacyModal';
 import { InGameDnaScanner } from './DnaInspector';
+import { EconomyModal } from './EconomyModal';
 import { MatchSummaryModal } from './MatchSummaryModal';
+import { TechTreeModal } from './TechTreeModal';
 
 interface GameViewportProps {
   participants: MatchParticipant[];
@@ -33,10 +64,12 @@ interface GameViewportProps {
 
 const HOTKEY_TO_BUILDING: Record<string, BuildingClass> = {
   Digit1: 'house',
-  Digit2: 'barracks',
-  Digit3: 'tower',
-  Digit4: 'nexus',
-  Digit5: 'fort',
+  Digit2: 'road',
+  Digit3: 'farm',
+  Digit4: 'lumberCamp',
+  Digit5: 'workshop',
+  Digit6: 'market',
+  Digit7: 'barracks',
 };
 
 export function GameViewport({
@@ -54,11 +87,37 @@ export function GameViewport({
   const [isPanning, setIsPanning] = useState(false);
   const [placementBuilding, setPlacementBuilding] = useState<BuildingClass | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
+  const [techTreeOpen, setTechTreeOpen] = useState(false);
+  const [economyOpen, setEconomyOpen] = useState(false);
+  const [diplomacyOpen, setDiplomacyOpen] = useState(false);
+  const [gameSpeed, setGameSpeedState] = useState<GameSpeed>(1);
 
   const placementRef = useRef<BuildingClass | null>(null);
   const scannerOpenRef = useRef<boolean>(false);
+  const techTreeOpenRef = useRef<boolean>(false);
+  const economyOpenRef = useRef<boolean>(false);
+  const diplomacyOpenRef = useRef<boolean>(false);
   const minimapDraggingRef = useRef<boolean>(false);
   const lastMouseWorldRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const lastNonZeroSpeedRef = useRef<GameSpeed>(1);
+
+  const handleSetGameSpeed = useCallback((speed: GameSpeed) => {
+    if (speed > 0) {
+      lastNonZeroSpeedRef.current = speed;
+    }
+    setGameSpeedState(speed);
+    loopRef.current?.setGameSpeed(speed);
+  }, []);
+
+  const togglePause = useCallback(() => {
+    const world = stateRef.current;
+    if (!world) return;
+    if (world.gameSpeed === 0) {
+      handleSetGameSpeed(lastNonZeroSpeedRef.current || 1);
+    } else {
+      handleSetGameSpeed(0);
+    }
+  }, [handleSetGameSpeed]);
 
   const toggleScanner = useCallback(() => {
     setScannerOpen((prev) => {
@@ -73,9 +132,53 @@ export function GameViewport({
     setScannerOpen(false);
   }, []);
 
+  const toggleTechTree = useCallback(() => {
+    setTechTreeOpen((prev) => {
+      const next = !prev;
+      techTreeOpenRef.current = next;
+      return next;
+    });
+  }, []);
+
+  const closeTechTree = useCallback(() => {
+    techTreeOpenRef.current = false;
+    setTechTreeOpen(false);
+  }, []);
+
+  const toggleEconomy = useCallback(() => {
+    setEconomyOpen((prev) => {
+      const next = !prev;
+      economyOpenRef.current = next;
+      return next;
+    });
+  }, []);
+
+  const closeEconomy = useCallback(() => {
+    economyOpenRef.current = false;
+    setEconomyOpen(false);
+  }, []);
+
+  const toggleDiplomacy = useCallback(() => {
+    setDiplomacyOpen((prev) => {
+      const next = !prev;
+      diplomacyOpenRef.current = next;
+      return next;
+    });
+  }, []);
+
+  const closeDiplomacy = useCallback(() => {
+    diplomacyOpenRef.current = false;
+    setDiplomacyOpen(false);
+  }, []);
+
   const playerParticipant = useMemo(
     () => participants.find((p) => p.isPlayer) ?? participants[0],
     [participants]
+  );
+
+  const playerTechTree = useMemo(
+    () => generateFactionTechTree(playerParticipant.profile),
+    [playerParticipant.profile]
   );
 
   const playerAge = hud?.age ?? 1;
@@ -103,6 +206,7 @@ export function GameViewport({
 
     const world = createWorldState(participants);
     stateRef.current = world;
+    setGameSpeedState(world.gameSpeed);
     const controller = startGameLoop(canvas, minimapRef.current, world, setHud);
     loopRef.current = controller;
 
@@ -112,6 +216,7 @@ export function GameViewport({
     let lastPanY = 0;
 
     let leftDown = false;
+    let roadPainting = false;
     let dragActive = false;
     let startX = 0;
     let startY = 0;
@@ -152,6 +257,14 @@ export function GameViewport({
       }
 
       if (e.button === 0) {
+        if (placementRef.current === 'road') {
+          roadPainting = true;
+          const worldPos = controller.screenToWorld(x, y);
+          if (placeRoadTile(world, world.playerFactionId, worldPos.x, worldPos.y)) {
+            controller.forceHudSync();
+          }
+          return;
+        }
         if (placementRef.current) {
           const worldPos = controller.screenToWorld(x, y);
           const placed = placeBuildingBlueprint(
@@ -179,6 +292,7 @@ export function GameViewport({
       if (e.button === 2) {
         e.preventDefault();
         if (placementRef.current) {
+          roadPainting = false;
           updatePlacementMode(null);
           return;
         }
@@ -211,6 +325,14 @@ export function GameViewport({
         });
       }
 
+      // Click-and-drag Anno road painting (works smoothly even on Pause 0x)
+      if (roadPainting && placementRef.current === 'road') {
+        if (placeRoadTile(world, world.playerFactionId, worldPos.x, worldPos.y)) {
+          controller.forceHudSync();
+        }
+        return;
+      }
+
       if (leftDown) {
         if (!dragActive && Math.hypot(x - startX, y - startY) >= 5) {
           dragActive = true;
@@ -225,6 +347,11 @@ export function GameViewport({
       if (e.button === 1 && middlePan) {
         middlePan = false;
         setIsPanning(false);
+        return;
+      }
+
+      if (e.button === 0 && roadPainting) {
+        roadPainting = false;
         return;
       }
 
@@ -281,6 +408,10 @@ export function GameViewport({
       ) {
         e.preventDefault();
       }
+      if (e.code === 'KeyP') {
+        togglePause();
+        return;
+      }
       if (e.code === 'KeyH' || e.code === 'Space') {
         controller.centerOnPlayerNexus();
         return;
@@ -289,9 +420,29 @@ export function GameViewport({
         toggleScanner();
         return;
       }
+      if (e.code === 'KeyT') {
+        toggleTechTree();
+        return;
+      }
+      if (e.code === 'KeyE') {
+        toggleEconomy();
+        return;
+      }
+      if (e.code === 'KeyD' && !e.repeat) {
+        controller.setKeyHeld('KeyD', false);
+        toggleDiplomacy();
+        return;
+      }
       if (e.code === 'Escape') {
         if (placementRef.current) {
+          roadPainting = false;
           updatePlacementMode(null);
+        } else if (diplomacyOpenRef.current) {
+          closeDiplomacy();
+        } else if (economyOpenRef.current) {
+          closeEconomy();
+        } else if (techTreeOpenRef.current) {
+          closeTechTree();
         } else if (scannerOpenRef.current) {
           closeScanner();
         } else {
@@ -325,6 +476,7 @@ export function GameViewport({
       }
       middlePan = false;
       leftDown = false;
+      roadPainting = false;
       dragActive = false;
       setIsPanning(false);
       controller.setDragBox({ active: false, startX: 0, startY: 0, currX: 0, currY: 0 });
@@ -353,7 +505,20 @@ export function GameViewport({
       stateRef.current = null;
       placementRef.current = null;
     };
-  }, [participants, matchKey, updatePlacementMode, toggleScanner, closeScanner]);
+  }, [
+    participants,
+    matchKey,
+    updatePlacementMode,
+    toggleScanner,
+    closeScanner,
+    toggleTechTree,
+    closeTechTree,
+    toggleEconomy,
+    closeEconomy,
+    toggleDiplomacy,
+    closeDiplomacy,
+    togglePause,
+  ]);
 
   const moveCameraFromMinimapEvent = useCallback((clientX: number, clientY: number) => {
     const mini = minimapRef.current;
@@ -406,8 +571,12 @@ export function GameViewport({
   const handlePlayAgain = useCallback(() => {
     updatePlacementMode(null);
     closeScanner();
+    closeTechTree();
+    closeEconomy();
+    closeDiplomacy();
+    setGameSpeedState(1);
     setMatchKey((k) => k + 1);
-  }, [updatePlacementMode, closeScanner]);
+  }, [updatePlacementMode, closeScanner, closeTechTree, closeEconomy, closeDiplomacy]);
 
   const handleTrainUnit = useCallback((buildingId: number, unitClass: UnitClass) => {
     const world = stateRef.current;
@@ -423,6 +592,36 @@ export function GameViewport({
     const controller = loopRef.current;
     if (!world || !controller) return;
     if (cancelUnitProduction(world, buildingId, queueItemId)) {
+      controller.forceHudSync();
+    }
+  }, []);
+
+  const handleUpgradeBuilding = useCallback((buildingId: number) => {
+    const world = stateRef.current;
+    const controller = loopRef.current;
+    if (!world || !controller) return;
+    if (upgradeBuildingLevel(world, buildingId)) {
+      controller.forceHudSync();
+    }
+  }, []);
+
+  const handleSetBuildingDoctrine = useCallback(
+    (buildingId: number, doctrine: BuildingDoctrineId) => {
+      const world = stateRef.current;
+      const controller = loopRef.current;
+      if (!world || !controller) return;
+      if (setBuildingDoctrine(world, buildingId, doctrine)) {
+        controller.forceHudSync();
+      }
+    },
+    []
+  );
+
+  const handleResearchNode = useCallback((nodeId: string, branch: TechBranchId) => {
+    const world = stateRef.current;
+    const controller = loopRef.current;
+    if (!world || !controller) return;
+    if (researchTechNode(world, world.playerFactionId, nodeId, branch)) {
       controller.forceHudSync();
     }
   }, []);
@@ -445,6 +644,92 @@ export function GameViewport({
     }
   }, []);
 
+  const handleSpotTrade = useCallback(
+    (good: TradableGoodKey, side: 'buy' | 'sell', amount: 25 | 100): SpotTradeResult | null => {
+      const world = stateRef.current;
+      const controller = loopRef.current;
+      if (!world || !controller) return null;
+      const res = executeSpotTrade(world, world.playerFactionId, good, side, amount);
+      if (res.ok) {
+        controller.forceHudSync();
+      }
+      return res;
+    },
+    []
+  );
+
+  const runDiplomacyAction = useCallback(
+    (fn: (world: GameWorldState) => DiplomaticActionResult): DiplomaticActionResult | null => {
+      const world = stateRef.current;
+      const controller = loopRef.current;
+      if (!world || !controller) return null;
+      const res = fn(world);
+      controller.forceHudSync();
+      return res;
+    },
+    []
+  );
+
+  const handleSendGift = useCallback(
+    (factionId: string) => runDiplomacyAction((w) => sendDiplomaticGift(w, factionId)),
+    [runDiplomacyAction]
+  );
+  const handleToggleNonAggression = useCallback(
+    (factionId: string) => runDiplomacyAction((w) => toggleNonAggressionPact(w, factionId)),
+    [runDiplomacyAction]
+  );
+  const handleToggleTradeTreaty = useCallback(
+    (factionId: string) => runDiplomacyAction((w) => toggleTradeTreaty(w, factionId)),
+    [runDiplomacyAction]
+  );
+  const handleToggleScienceTreaty = useCallback(
+    (factionId: string) => runDiplomacyAction((w) => toggleScienceTreaty(w, factionId)),
+    [runDiplomacyAction]
+  );
+  const handleToggleAlliance = useCallback(
+    (factionId: string) => runDiplomacyAction((w) => toggleAllianceTreaty(w, factionId)),
+    [runDiplomacyAction]
+  );
+  const handleToggleEmbargo = useCallback(
+    (factionId: string) => runDiplomacyAction((w) => toggleTradeEmbargo(w, factionId)),
+    [runDiplomacyAction]
+  );
+  const handleDeclareWar = useCallback(
+    (factionId: string) => runDiplomacyAction((w) => declareDiplomaticWar(w, factionId)),
+    [runDiplomacyAction]
+  );
+  const handleProposePeace = useCallback(
+    (factionId: string) => runDiplomacyAction((w) => proposePeaceTreaty(w, factionId)),
+    [runDiplomacyAction]
+  );
+  const handleRespondTribute = useCallback(
+    (demandId: number, accept: boolean) =>
+      runDiplomacyAction((w) => respondToTributeDemand(w, demandId, accept)),
+    [runDiplomacyAction]
+  );
+  const handleAdoptGuestPatent = useCallback(
+    (partnerId: string, nodeId: string) =>
+      runDiplomacyAction((w) => adoptXenogeneticPatent(w, partnerId, nodeId)),
+    [runDiplomacyAction]
+  );
+  const handleUpdateAutoTradeRule = useCallback(
+    (
+      partnerId: string,
+      good: TradableGoodKey,
+      patch: Partial<
+        Pick<AutoTradeGoodRule, 'autoExport' | 'exportThreshold' | 'autoImport' | 'importThreshold'>
+      >
+    ) => {
+      const world = stateRef.current;
+      const controller = loopRef.current;
+      if (!world || !controller) return;
+      if (updateAutoTradeRule(world, partnerId, good, patch)) {
+        controller.forceHudSync();
+      }
+    },
+    []
+  );
+
   const enemyFactions = useMemo(() => participants.filter((p) => !p.isPlayer), [participants]);
   const enemyCodonTotal = enemyFactions.length * 16;
   const enemyDecodedTotal = useMemo(() => {
@@ -457,7 +742,7 @@ export function GameViewport({
 
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-[#06090F] select-none">
-      {/* Main 60 FPS RTS Battlefield Canvas */}
+      {/* Main 60 FPS Citybuilder-RTS Canvas */}
       <canvas
         ref={canvasRef}
         className={`block h-full w-full ${
@@ -465,26 +750,112 @@ export function GameViewport({
         }`}
       />
 
-      {/* Age of Empires-Style Top & Bottom Command HUD */}
+      {/* Anno-Style Top & Bottom Command HUD */}
       <CommandHud
         hud={hud}
         playerParticipant={playerParticipant}
         playerSprites={playerSprites}
         placementBuilding={placementBuilding}
+        gameSpeed={hud?.gameSpeed ?? gameSpeed}
         scannerOpen={scannerOpen}
+        techTreeOpen={techTreeOpen}
+        economyOpen={economyOpen}
+        diplomacyOpen={diplomacyOpen}
         enemyDecodedTotal={enemyDecodedTotal}
         enemyCodonTotal={enemyCodonTotal}
+        onSetGameSpeed={handleSetGameSpeed}
         onToggleScanner={toggleScanner}
+        onToggleTechTree={toggleTechTree}
+        onToggleEconomy={toggleEconomy}
+        onToggleDiplomacy={toggleDiplomacy}
         onSelectPlacement={updatePlacementMode}
         onTrainUnit={handleTrainUnit}
         onCancelQueueItem={handleCancelQueueItem}
+        onUpgradeBuilding={handleUpgradeBuilding}
+        onSetBuildingDoctrine={handleSetBuildingDoctrine}
         onStartAgeUpgrade={handleStartAgeUpgrade}
         onCancelAgeUpgrade={handleCancelAgeUpgrade}
         onCenterNexus={() => loopRef.current?.centerOnPlayerNexus()}
         onExitBattle={onExitBattle}
       />
 
-      {/* Collapsible In-Game DNA Scanner Drawer (Active DNA + Live Enemy ??? Codons) */}
+      {/* DNA-Diplomatiek & Semi-Automatische Handelsroutes Modal (Shortcut D) */}
+      <DiplomacyModal
+        open={diplomacyOpen}
+        onClose={closeDiplomacy}
+        participants={participants}
+        playerAge={hud?.age ?? 1}
+        resources={
+          hud?.resources ?? {
+            food: 0,
+            timber: 0,
+            stone: 0,
+            ore: 0,
+            aether: 0,
+            materials: 0,
+            alloys: 0,
+            consumerGoods: 0,
+            gold: 0,
+            knowledge: 0,
+          }
+        }
+        market={hud?.market ?? null}
+        marketAccess={hud?.marketAccess ?? null}
+        diplomacy={hud?.diplomacy ?? null}
+        onSendGift={handleSendGift}
+        onToggleNonAggression={handleToggleNonAggression}
+        onToggleTradeTreaty={handleToggleTradeTreaty}
+        onToggleScienceTreaty={handleToggleScienceTreaty}
+        onToggleAlliance={handleToggleAlliance}
+        onToggleEmbargo={handleToggleEmbargo}
+        onDeclareWar={handleDeclareWar}
+        onProposePeace={handleProposePeace}
+        onRespondTribute={handleRespondTribute}
+        onAdoptGuestPatent={handleAdoptGuestPatent}
+        onUpdateAutoTradeRule={handleUpdateAutoTradeRule}
+        onBuildMarketShortcut={() => updatePlacementMode('market')}
+      />
+
+      {/* Wereldmarkt & Economie-Dashboard Modal (Shortcut E) */}
+      <EconomyModal
+        open={economyOpen}
+        onClose={closeEconomy}
+        playerAge={hud?.age ?? 1}
+        resources={
+          hud?.resources ?? {
+            food: 0,
+            timber: 0,
+            stone: 0,
+            ore: 0,
+            aether: 0,
+            materials: 0,
+            alloys: 0,
+            consumerGoods: 0,
+            gold: 0,
+            knowledge: 0,
+          }
+        }
+        market={hud?.market ?? null}
+        economyFlow={hud?.economyFlow ?? null}
+        marketAccess={hud?.marketAccess ?? null}
+        onSpotTrade={handleSpotTrade}
+        onBuildMarketShortcut={() => updatePlacementMode('market')}
+      />
+
+      {/* 5-Era 100% DNA-Driven Tech-Tree Modal (Shortcut T) */}
+      <TechTreeModal
+        open={techTreeOpen}
+        onClose={closeTechTree}
+        techTree={playerTechTree}
+        playerAge={hud?.age ?? 1}
+        knowledge={hud?.resources.knowledge ?? 0}
+        knowledgePerSec={hud?.knowledgePerSec ?? 0}
+        researchedTechs={hud?.researchedTechs ?? {}}
+        techModifiers={hud?.techModifiers ?? createDefaultTechModifiers()}
+        onResearchNode={handleResearchNode}
+      />
+
+      {/* Collapsible In-Game DNA Scanner Drawer */}
       <InGameDnaScanner
         open={scannerOpen}
         onClose={closeScanner}
@@ -509,7 +880,7 @@ export function GameViewport({
           <button
             type="button"
             onClick={() => loopRef.current?.centerOnPlayerNexus()}
-            title="Centreer camera op Nexus (H)"
+            title="Centreer camera op Stadhuis / Nexus (H)"
             className="inline-flex items-center gap-1 rounded border border-slate-800 bg-[#121826] px-1.5 py-0.5 text-[10px] text-slate-300 hover:border-slate-600 hover:text-white cursor-pointer whitespace-nowrap"
           >
             <Crosshair className="h-3 w-3 text-amber-400" />
@@ -541,9 +912,11 @@ export function GameViewport({
             <span className="h-2 w-2 rounded-xs bg-rose-500" />
             Vijand
           </span>
-          <span className="inline-flex items-center gap-1">
+          <span className="inline-flex items-center gap-0.5" title="Voedsel · Hout · Steen · Erts · Aether">
+            <span className="h-2 w-2 rounded-xs bg-yellow-400" />
             <span className="h-2 w-2 rounded-xs bg-emerald-500" />
             <span className="h-2 w-2 rounded-xs bg-slate-300" />
+            <span className="h-2 w-2 rounded-xs bg-amber-500" />
             <span className="h-2 w-2 rounded-xs bg-cyan-400" />
           </span>
         </div>

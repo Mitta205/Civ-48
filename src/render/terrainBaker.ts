@@ -634,7 +634,7 @@ function drawSurfaceMicroDetails(ctx: SurfaceContext2D, map: GameMap, seed: numb
 
   // Rooted soil beds beneath resource clusters so nodes feel embedded in the earth
   for (const res of map.resources) {
-    if (res.kind === 'biomass') {
+    if (res.kind === 'timber') {
       const grad = ctx.createRadialGradient(res.x, res.y + 1, 2, res.x, res.y + 1, 18);
       grad.addColorStop(0, 'rgba(24, 38, 22, 0.42)');
       grad.addColorStop(0.6, 'rgba(34, 52, 28, 0.18)');
@@ -642,6 +642,24 @@ function drawSurfaceMicroDetails(ctx: SurfaceContext2D, map: GameMap, seed: numb
       ctx.fillStyle = grad;
       ctx.beginPath();
       ctx.ellipse(res.x, res.y + 1, 18, 13, 0, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (res.kind === 'food') {
+      const grad = ctx.createRadialGradient(res.x, res.y + 1, 2, res.x, res.y + 1, 18);
+      grad.addColorStop(0, 'rgba(72, 54, 24, 0.42)');
+      grad.addColorStop(0.6, 'rgba(98, 78, 32, 0.2)');
+      grad.addColorStop(1, 'rgba(98, 78, 32, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.ellipse(res.x, res.y + 1, 18, 12.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (res.kind === 'stone') {
+      const grad = ctx.createRadialGradient(res.x, res.y + 1, 2, res.x, res.y + 1, 17);
+      grad.addColorStop(0, 'rgba(82, 86, 92, 0.44)');
+      grad.addColorStop(0.65, 'rgba(116, 120, 126, 0.18)');
+      grad.addColorStop(1, 'rgba(116, 120, 126, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.ellipse(res.x, res.y + 1, 17, 12, 0, 0, Math.PI * 2);
       ctx.fill();
     } else if (res.kind === 'ore') {
       const grad = ctx.createRadialGradient(res.x, res.y + 1, 2, res.x, res.y + 1, 17);
@@ -1311,7 +1329,7 @@ export function drawRichResourceShadow(
   const { x, y } = res;
 
   ctx.save();
-  if (res.kind === 'biomass') {
+  if (res.kind === 'timber') {
     // Fixed SE ground shadow (never rotates)
     ctx.fillStyle = 'rgba(11, 20, 13, 0.32)';
     ctx.beginPath();
@@ -1322,7 +1340,12 @@ export function drawRichResourceShadow(
     ctx.beginPath();
     ctx.ellipse(x + 2.2 * scale, y + 1.5 * scale, 6.2 * scale, 3.8 * scale, 0.1, 0, Math.PI * 2);
     ctx.fill();
-  } else if (res.kind === 'ore') {
+  } else if (res.kind === 'food') {
+    ctx.fillStyle = 'rgba(18, 22, 12, 0.28)';
+    ctx.beginPath();
+    ctx.ellipse(x + 5.2 * scale, y + 3.6 * scale, 12.2 * scale, 7.6 * scale, 0.15, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (res.kind === 'stone' || res.kind === 'ore') {
     ctx.fillStyle = 'rgba(12, 15, 19, 0.36)';
     ctx.beginPath();
     ctx.ellipse(x + 6.5 * scale, y + 4.2 * scale, 13.5 * scale, 8.2 * scale, 0.18, 0, Math.PI * 2);
@@ -1824,8 +1847,124 @@ function drawAetherCrystalCluster(
   ctx.restore();
 }
 
+function drawFoodBerryGrove(
+  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+  res: ResourceNode,
+  timeSec: number,
+  ratio: number,
+  skipGroundShadow: boolean
+): void {
+  const scale = 0.56 + 0.44 * Math.sqrt(ratio);
+  const { x, y } = res;
+  const sway = Math.sin(timeSec * 2.1 + res.id * 1.37) * 0.9 * scale;
+
+  ctx.save();
+  if (!skipGroundShadow) {
+    drawRichResourceShadow(ctx, res);
+  }
+
+  // Lush low berry-shrub & fertile golden grain clumps
+  const puffs = [
+    { ox: -5.5, oy: -2.2, r: 6.2, col: '#2D6A3E' },
+    { ox: 5.2, oy: -1.8, r: 5.8, col: '#245834' },
+    { ox: 0.4, oy: -5.4, r: 6.8, col: '#3B8249' },
+  ];
+  for (const p of puffs) {
+    ctx.fillStyle = p.col;
+    ctx.strokeStyle = 'rgba(12, 24, 15, 0.72)';
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.arc(x + p.ox * scale + sway * 0.6, y + p.oy * scale, p.r * scale, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // Golden grain stalks & bright crimson/amber berries
+  ctx.strokeStyle = '#EAB308';
+  ctx.lineWidth = 1.2 * scale;
+  for (let i = -2; i <= 2; i++) {
+    const gx = x + i * 3.1 * scale;
+    ctx.beginPath();
+    ctx.moveTo(gx, y + 2 * scale);
+    ctx.quadraticCurveTo(gx + sway, y - 5 * scale, gx + sway * 1.4 + i * 0.8 * scale, y - 10.5 * scale);
+    ctx.stroke();
+  }
+
+  const berries = [
+    [-4.5, -3.5],
+    [-1.2, -7.2],
+    [3.8, -4.6],
+    [5.8, -1.5],
+    [-6.2, -1.2],
+    [1.4, -2.5],
+  ];
+  for (let i = 0; i < berries.length; i++) {
+    const [bx, by] = berries[i];
+    ctx.fillStyle = i % 2 === 0 ? '#F43F5E' : '#F59E0B';
+    ctx.beginPath();
+    ctx.arc(x + bx * scale + sway * 0.5, y + by * scale, 1.65 * scale, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawStoneQuarryOutcrop(
+  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+  res: ResourceNode,
+  ratio: number,
+  skipGroundShadow: boolean
+): void {
+  const scale = 0.54 + 0.46 * Math.sqrt(ratio);
+  const { x, y } = res;
+
+  ctx.save();
+  if (!skipGroundShadow) {
+    drawRichResourceShadow(ctx, res);
+  }
+
+  // Multi-faceted pale limestone/granite quarry boulders (lit from NW)
+  const blocks = [
+    { ox: -5.5, oy: 0.8, w: 9.5, h: 7.5, top: '#CBD5E1', side: '#64748B' },
+    { ox: 5.0, oy: 1.5, w: 8.6, h: 6.5, top: '#BCC6D3', side: '#525E6E' },
+    { ox: 0.2, oy: -2.4, w: 11.4, h: 10.2, top: '#E2E8F0', side: '#738294' },
+  ];
+
+  for (const b of blocks) {
+    const bx = x + b.ox * scale;
+    const by = y + b.oy * scale;
+    const hw = b.w * 0.5 * scale;
+    const hh = b.h * 0.5 * scale;
+
+    // Dark right/south bevel
+    ctx.fillStyle = b.side;
+    ctx.strokeStyle = '#1E293B';
+    ctx.lineWidth = 1.15;
+    ctx.beginPath();
+    ctx.moveTo(bx - hw, by + hh * 0.35);
+    ctx.lineTo(bx - hw * 0.65, by - hh * 0.85);
+    ctx.lineTo(bx + hw * 0.55, by - hh);
+    ctx.lineTo(bx + hw, by - hh * 0.15);
+    ctx.lineTo(bx + hw * 0.72, by + hh * 0.72);
+    ctx.lineTo(bx - hw * 0.45, by + hh * 0.82);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Sunlit NW upper face
+    ctx.fillStyle = b.top;
+    ctx.beginPath();
+    ctx.moveTo(bx - hw * 0.92, by + hh * 0.1);
+    ctx.lineTo(bx - hw * 0.6, by - hh * 0.8);
+    ctx.lineTo(bx + hw * 0.48, by - hh * 0.94);
+    ctx.lineTo(bx + hw * 0.28, by - hh * 0.05);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
 /**
- * Renders a rich 2.5D resource node (`biomass`, `ore`, or `aether`) with fixed NW->SE
+ * Renders a rich 2.5D resource node (`food`, `timber`, `stone`, `ore`, or `aether`) with fixed NW->SE
  * shadows, depletion scaling, and subtle organic motion.
  */
 export function drawRichResourceNode(
@@ -1837,8 +1976,12 @@ export function drawRichResourceNode(
   if (res.amount <= 0) return;
   const ratio = clamp(res.amount / Math.max(1, res.maxAmount), 0, 1);
 
-  if (res.kind === 'biomass') {
+  if (res.kind === 'timber') {
     drawBiomassTree(ctx, res, timeSec, ratio, skipGroundShadow);
+  } else if (res.kind === 'food') {
+    drawFoodBerryGrove(ctx, res, timeSec, ratio, skipGroundShadow);
+  } else if (res.kind === 'stone') {
+    drawStoneQuarryOutcrop(ctx, res, ratio, skipGroundShadow);
   } else if (res.kind === 'ore') {
     drawOreFormation(ctx, res, timeSec, ratio, skipGroundShadow);
   } else {
