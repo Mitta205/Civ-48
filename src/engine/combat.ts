@@ -906,6 +906,12 @@ function stepProjectiles(state: GameWorldState, dt: number): void {
       }
     }
 
+    const target = targetUnit ?? targetBuilding;
+    if (target && !areFactionsAtWar(state, p.factionId, target.factionId)) {
+      state.projectiles.splice(i, 1);
+      continue;
+    }
+
     const dx = p.targetX - p.x;
     const dy = p.targetY - p.y;
     const dist = Math.hypot(dx, dy);

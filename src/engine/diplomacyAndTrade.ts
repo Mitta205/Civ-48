@@ -1502,7 +1502,7 @@ export function sendNpcDiplomaticProposal(
     factionName: npc.profile.factionName,
     teamColor: npc.teamColor,
     title,
-    detail: 'Open Diplomatie (D) om dit diplomatieke voorstel te beantwoorden.',
+    detail: 'Open Diplomatie (I) om dit diplomatieke voorstel te beantwoorden.',
     kind: toastKind,
     remaining: 5.5,
   });
@@ -2110,7 +2110,7 @@ function stepNpcDiplomaticBehavior(state: GameWorldState): void {
           factionName: npc.profile.factionName,
           teamColor: npc.teamColor,
           title: `Tribuut-eis van ${npc.profile.factionName}!`,
-          detail: `Eist ${goldDemand} Goud — open Diplomatie (D) om te betalen of te weigeren.`,
+          detail: `Eist ${goldDemand} Goud — open Diplomatie (I) om te betalen of te weigeren.`,
           kind: 'tribute',
           remaining: 6.0,
         });

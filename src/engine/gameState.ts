@@ -931,7 +931,7 @@ export function computeVictoryProgress(state: GameWorldState): VictoryRouteProgr
         detail:
           warringLiving.length > 0
             ? `${warringLiving.length} lopend conflict`
-            : 'Verklaar oorlog via Diplomatie (D)',
+            : 'Verklaar oorlog via Diplomatie (I)',
       },
     ],
   };

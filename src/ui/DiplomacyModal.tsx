@@ -273,7 +273,7 @@ export function DiplomacyModal({
             <button
               type="button"
               onClick={onClose}
-              title="Sluit Diplomatiepaneel (D of Esc)"
+              title="Sluit Diplomatiepaneel (I of Esc)"
               className="rts-btn inline-flex items-center gap-1.5 px-2.5 py-1 text-xs cursor-pointer"
             >
               <X className="h-3.5 w-3.5" />

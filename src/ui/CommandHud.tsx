@@ -417,7 +417,8 @@ export function CommandHud({
             <button
               type="button"
               onClick={onToggleDiplomacy}
-              title="Open of sluit DNA-Diplomatiek & Handelsroutes (D)"
+              title="Open of sluit DNA-Diplomatiek & Handelsroutes (I)"
+              aria-keyshortcuts="I"
               className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium whitespace-nowrap cursor-pointer ${
                 diplomacyOpen
                   ? 'rts-subpanel-active text-[#F5D692]'
@@ -447,7 +448,7 @@ export function CommandHud({
                   {hud?.diplomacy.activeWarCount}⚔
                 </span>
               ) : (
-                <span className="font-mono text-[10px] text-[#9CA3AF]">D</span>
+                <span className="font-mono text-[10px] text-[#9CA3AF]">I</span>
               )}
             </button>
 

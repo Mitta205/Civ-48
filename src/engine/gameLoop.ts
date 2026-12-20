@@ -60,6 +60,7 @@ export interface GameLoopController {
   screenToWorld: (screenX: number, screenY: number) => { x: number; y: number };
   centerOnPlayerNexus: () => void;
   setKeyHeld: (code: string, held: boolean) => void;
+  clearKeysHeld: () => void;
   setDragBox: (box: DragBoxState) => void;
   setPlacementCursor: (cursor: PlacementCursorState) => void;
   setGameSpeed: (speed: GameSpeed) => void;
@@ -2503,6 +2504,7 @@ export function startGameLoop(
       if (held) keysHeld.add(code);
       else keysHeld.delete(code);
     },
+    clearKeysHeld: () => keysHeld.clear(),
     setDragBox: (box: DragBoxState) => {
       dragBox = box;
     },

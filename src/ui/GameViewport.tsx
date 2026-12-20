@@ -411,6 +411,8 @@ export function GameViewport({
       ) {
         e.preventDefault();
       }
+      if (e.repeat) return;
+
       if (e.code === 'KeyP') {
         togglePause();
         return;
@@ -431,23 +433,22 @@ export function GameViewport({
         toggleEconomy();
         return;
       }
-      if (e.code === 'KeyD' && !e.repeat) {
-        controller.setKeyHeld('KeyD', false);
+      if (e.code === 'KeyI') {
         toggleDiplomacy();
         return;
       }
       if (e.code === 'Escape') {
-        if (placementRef.current) {
-          roadPainting = false;
-          updatePlacementMode(null);
-        } else if (diplomacyOpenRef.current) {
-          closeDiplomacy();
+        if (techTreeOpenRef.current) {
+          closeTechTree();
         } else if (economyOpenRef.current) {
           closeEconomy();
-        } else if (techTreeOpenRef.current) {
-          closeTechTree();
+        } else if (diplomacyOpenRef.current) {
+          closeDiplomacy();
         } else if (scannerOpenRef.current) {
           closeScanner();
+        } else if (placementRef.current) {
+          roadPainting = false;
+          updatePlacementMode(null);
         } else {
           clearSelection(world);
           controller.forceHudSync();
@@ -474,9 +475,7 @@ export function GameViewport({
     };
 
     const onBlur = () => {
-      for (const code of ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']) {
-        controller.setKeyHeld(code, false);
-      }
+      controller.clearKeysHeld();
       middlePan = false;
       leftDown = false;
       roadPainting = false;
@@ -795,7 +794,7 @@ export function GameViewport({
         onExitBattle={onExitBattle}
       />
 
-      {/* DNA-Diplomatiek & Semi-Automatische Handelsroutes Modal (Shortcut D) */}
+      {/* DNA-Diplomatiek & Semi-Automatische Handelsroutes Modal */}
       <DiplomacyModal
         open={diplomacyOpen}
         onClose={closeDiplomacy}
