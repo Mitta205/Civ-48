@@ -329,9 +329,9 @@ export default function App() {
         </aside>
 
         {/* CENTER COLUMN: Live 2.5D Volk & Nederzetting Showcase + Visuele DNA-Helix */}
-        <section className="flex flex-col min-h-0 gap-3 lg:h-full">
+        <section className="flex flex-col min-h-0 gap-2.5 lg:h-full">
           {/* 2.5D Volk & Nederzetting Showcase Panel */}
-          <div className="rts-panel-elevated flex-1 min-h-[290px] flex flex-col overflow-hidden">
+          <div className="rts-panel-elevated flex-1 min-h-[220px] flex flex-col overflow-hidden">
             {/* Showcase Header: Title, View Switcher & 5-Era Historical Selector */}
             <div className="px-3.5 py-2.5 border-b border-[#E5B869]/25 bg-[#0D1119] space-y-2 shrink-0">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -408,12 +408,21 @@ export default function App() {
           </div>
 
           {/* Visuele DNA-Helix / Genoom-Balk */}
-          <div className="rts-panel shrink-0 p-3 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="font-display text-xs font-bold tracking-wider uppercase text-[#F3F4F6]">
-                Visuele DNA-Helix · 4 Chromosomen
-              </h2>
-              <span className="text-[10px] font-mono text-[#B8C0CC] whitespace-nowrap">
+          <div className="rts-panel shrink-0 px-2.5 py-2 space-y-1.5">
+            <div className="flex items-center justify-between gap-2 pb-1 border-b border-sky-400/15">
+              <div className="flex items-center gap-2 min-w-0">
+                <svg width="16" height="16" viewBox="0 0 20 20" fill="none" className="shrink-0" aria-hidden="true">
+                  <path d="M5 3C5 7 15 7 15 10C15 13 5 13 5 17" stroke="#38BDF8" strokeWidth="1.7" strokeLinecap="round" />
+                  <path d="M15 3C15 7 5 7 5 10C5 13 15 13 15 17" stroke="#F2CF8A" strokeWidth="1.7" strokeLinecap="round" />
+                  <path d="M7 5.5H13M7 14.5H13" stroke="#94A3B8" strokeWidth="1.1" strokeLinecap="round" />
+                </svg>
+                <h2 className="font-display text-xs font-bold tracking-[0.09em] uppercase whitespace-nowrap truncate">
+                  <span className="text-[#38BDF8]">Visuele DNA-Helix</span>
+                  <span className="text-[#64748B] mx-1.5" aria-hidden="true">·</span>
+                  <span className="text-[#F2CF8A]">4 Chromosomen</span>
+                </h2>
+              </div>
+              <span className="text-[10px] font-mono text-[#94A3B8] whitespace-nowrap hidden sm:inline">
                 Klik een codon om in het diorama te markeren
               </span>
             </div>

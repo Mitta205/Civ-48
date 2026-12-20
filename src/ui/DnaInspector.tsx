@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronRight, Dna, Eye, Lock, Maximize2, ShieldAlert, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { ChevronRight, Dna, Eye, Maximize2, ShieldAlert, X } from 'lucide-react';
 import {
   AGE_GENE_STATUS,
   AGE_LABELS,
@@ -34,6 +34,7 @@ import {
   shadeColor,
   withAlpha,
 } from '../render/isoProjector';
+import { DnaHelixMatrix, DnaHelixMatrixProps } from './DnaHelixMatrix';
 
 export type ShowcaseViewMode = 'settlement' | 'closeup';
 
@@ -55,22 +56,6 @@ const CHASSIS_NL: Record<ChassisType, string> = {
   hover: 'Zwevend',
   tracked: 'Rupsband',
 };
-
-const CHROM_TITLES = [
-  'C1 · Morfologie & Textuur',
-  'C2 · Economie & Volk',
-  'C3 · Krijgsleer',
-  'C4 · Doctrine & Stadhuis',
-] as const;
-
-const CHROM_SHORT = ['C1 Morf.', 'C2 Econ.', 'C3 Krijg', 'C4 Doctr.'] as const;
-
-const CHROM_DECODE_HINTS = [
-  'Visueel contact',
-  'Spot gebouwen / economie',
-  'Gevechtscontact / kills',
-  'Tijdperk-overgang / Fort',
-] as const;
 
 const BASE_META: Record<
   CoreBase,
@@ -1233,248 +1218,13 @@ export function BaseDioramaCanvas({
 }
 
 /* ============================================================================
-   5. VISUELE DNA-HELIX / GENOOM-BALK (With SVG Resonance Arcs & Codon Focus)
+   5. VISUELE DNA-HELIX / GENOOM-BALK (Modular DnaHelixMatrix Integration)
    ============================================================================ */
 
-export function ChromosomeMatrix({
-  profile,
-  selectedAge,
-  selectedCodonIndex,
-  onSelectCodon,
-  decryptedCodons,
-  compact = false,
-}: {
-  profile: FactionProfile;
-  selectedAge: AgeTier;
-  selectedCodonIndex: number | null;
-  onSelectCodon: (idx: number) => void;
-  decryptedCodons?: boolean[];
-  compact?: boolean;
-}) {
-  const pos1Active = selectedAge >= 2;
-  const pos1Full = selectedAge >= 3;
-  const pos2Active = selectedAge >= 4;
-  const pos2Full = selectedAge >= 5;
+export type ChromosomeMatrixProps = DnaHelixMatrixProps;
 
-  // Map C2 <-> C3 resonant relative indices (0..11) to codon column (0..3)
-  const resonantCols = useMemo(() => {
-    const map = new Map<number, { base: CoreBase; name: string }>();
-    for (const r of profile.resonances) {
-      const col = Math.floor(r.relativeIndex / 3);
-      if (!map.has(col)) map.set(col, { base: r.base, name: r.name });
-    }
-    return map;
-  }, [profile.resonances]);
-
-  const activeFlatIdx = selectedCodonIndex ?? 0;
-  const activeChr = Math.floor(activeFlatIdx / 4);
-  const activeCol = activeFlatIdx % 4;
-  const activeCodon = profile.chromosomes[activeChr]?.[activeCol];
-  const activeDecrypted = !decryptedCodons || Boolean(decryptedCodons[activeFlatIdx]);
-
-  return (
-    <div className="space-y-2.5">
-      {/* Visual 4-Strand Genome Matrix with SVG Resonance Arcs between C2 & C3 */}
-      <div className="relative space-y-1.5">
-        {profile.chromosomes.map((codons, cIdx) => {
-          const isBetweenC2C3 = cIdx === 1 && resonantCols.size > 0;
-          return (
-            <div key={cIdx} className="space-y-1">
-              <div className="grid grid-cols-[76px_repeat(4,minmax(0,1fr))] items-center gap-1.5">
-                {/* Chromosome Track Label */}
-                <div className="text-[11px] font-semibold text-[#B8C0CC] truncate">
-                  {compact ? CHROM_SHORT[cIdx] : CHROM_SHORT[cIdx]}
-                </div>
-
-                {/* 4 Clickable Visual Codon Nodes */}
-                {codons.map((codon, kIdx) => {
-                  const flatIdx = cIdx * 4 + kIdx;
-                  const isKnown = !decryptedCodons || Boolean(decryptedCodons[flatIdx]);
-                  const isSelected = selectedCodonIndex === flatIdx;
-                  const isResonant =
-                    (cIdx === 1 || cIdx === 2) && isKnown && resonantCols.has(kIdx);
-
-                  return (
-                    <button
-                      key={kIdx}
-                      type="button"
-                      onClick={() => onSelectCodon(flatIdx)}
-                      title={
-                        isKnown
-                          ? `${CHROM_TITLES[cIdx]} · Codon ${kIdx + 1} (${codon.raw})`
-                          : `Versleuteld codon (${CHROM_DECODE_HINTS[cIdx]})`
-                      }
-                      className={`group relative flex items-center justify-between gap-1 px-2 py-1.5 rounded-xs border transition-colors cursor-pointer ${
-                        isSelected
-                          ? 'bg-[#1D2536] border-[#E5B869] shadow-[0_0_0_1px_rgba(229,184,105,0.45)]'
-                          : isResonant
-                          ? 'bg-[#16202F] border-[#38BDF8]/55 hover:border-[#E5B869]/75'
-                          : 'bg-[#101520] border-[#E5B869]/20 hover:border-[#E5B869]/55 hover:bg-[#161D2C]'
-                      }`}
-                    >
-                      {!isKnown ? (
-                        <span className="w-full flex items-center justify-center gap-1 text-[10px] font-mono text-[#7C8798]">
-                          <Lock className="w-3 h-3" />
-                          <span>???</span>
-                        </span>
-                      ) : (
-                        <>
-                          <div className="flex items-center gap-1">
-                            {codon.symbols.map((sym, pos) => {
-                              const active =
-                                pos === 0 ||
-                                (pos === 1 && pos1Active) ||
-                                (pos === 2 && pos2Active);
-                              const half =
-                                (pos === 1 && pos1Active && !pos1Full) ||
-                                (pos === 2 && pos2Active && !pos2Full);
-                              const symColor =
-                                sym === '!'
-                                  ? '#FB923C'
-                                  : sym === '?'
-                                  ? '#E879F9'
-                                  : BASE_META[sym].color;
-
-                              return (
-                                <span
-                                  key={pos}
-                                  className="inline-flex flex-col items-center leading-none"
-                                >
-                                  <GeneSymbolGlyph
-                                    symbol={sym}
-                                    size={compact ? 11 : 13}
-                                    active={active}
-                                  />
-                                  <span
-                                    className="font-mono text-[9px] font-bold mt-0.5"
-                                    style={{
-                                      color: active ? symColor : '#64748B',
-                                      opacity: half ? 0.72 : 1,
-                                    }}
-                                  >
-                                    {sym}
-                                  </span>
-                                </span>
-                              );
-                            })}
-                          </div>
-
-                          {/* Triplet / Overdrive micro marker */}
-                          {codon.isTriplet && (
-                            <span
-                              className="h-1.5 w-1.5 rounded-full bg-[#E5B869] shrink-0"
-                              title="Homozygoot Triplet"
-                            />
-                          )}
-                        </>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Curved SVG Resonance Arcs directly linking matching C2 <-> C3 loci */}
-              {isBetweenC2C3 && (
-                <div className="grid grid-cols-[76px_repeat(4,minmax(0,1fr))] items-center gap-1.5 h-3.5">
-                  <span className="text-[9px] font-mono uppercase tracking-wider text-sky-300/90 truncate">
-                    Resonantie
-                  </span>
-                  {[0, 1, 2, 3].map((col) => {
-                    const res = resonantCols.get(col);
-                    return (
-                      <div key={col} className="h-full flex items-center justify-center">
-                        {res ? (
-                          <svg viewBox="0 0 80 16" className="w-full h-3.5 overflow-visible" aria-hidden="true">
-                            <path
-                              d="M 16 1 C 28 14, 52 14, 64 1"
-                              fill="none"
-                              stroke={BASE_META[res.base].color}
-                              strokeWidth="1.6"
-                              strokeOpacity="0.9"
-                            />
-                            <path
-                              d="M 16 15 C 28 2, 52 2, 64 15"
-                              fill="none"
-                              stroke={BASE_META[res.base].color}
-                              strokeWidth="1.6"
-                              strokeOpacity="0.55"
-                              strokeDasharray="3 2"
-                            />
-                            <circle cx="40" cy="8" r="2.6" fill={BASE_META[res.base].color} />
-                          </svg>
-                        ) : (
-                          <span className="h-px w-full bg-[#E5B869]/12" />
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
-
-      {/* Concise Interactive Locus-Analyse Strip */}
-      {activeCodon && (
-        <div className="rts-subpanel px-3 py-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs">
-          {!activeDecrypted ? (
-            <div className="flex items-center gap-2 text-[#B8C0CC]">
-              <Lock className="w-3.5 h-3.5 text-[#E5B869]" />
-              <span>
-                {CHROM_TITLES[activeChr]} · Versleuteld ({CHROM_DECODE_HINTS[activeChr]})
-              </span>
-            </div>
-          ) : (
-            <>
-              <div className="flex items-center gap-2 min-w-0">
-                <span className="font-display font-bold text-[#E5B869] whitespace-nowrap">
-                  {CHROM_TITLES[activeChr]}
-                </span>
-                <span className="text-[#64748B]" aria-hidden="true">·</span>
-                <span className="font-mono font-semibold text-[#F3F4F6] whitespace-nowrap">
-                  {activeCodon.raw}
-                </span>
-              </div>
-              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] font-mono tabular-nums text-[#B8C0CC]">
-                <span>
-                  Pos0:{' '}
-                  <strong style={{ color: BASE_META[activeCodon.resolved[0]].color }}>
-                    {activeCodon.resolved[0]}
-                  </strong>{' '}
-                  (100%)
-                </span>
-                <span className="text-[#475569]" aria-hidden="true">·</span>
-                <span>
-                  Pos1:{' '}
-                  <strong
-                    style={{
-                      color: pos1Active ? BASE_META[activeCodon.resolved[1]].color : '#64748B',
-                    }}
-                  >
-                    {activeCodon.resolved[1]}
-                  </strong>{' '}
-                  ({selectedAge === 1 ? '0%' : selectedAge === 2 ? '50%' : '100%'})
-                </span>
-                <span className="text-[#475569]" aria-hidden="true">·</span>
-                <span>
-                  Pos2:{' '}
-                  <strong
-                    style={{
-                      color: pos2Active ? BASE_META[activeCodon.resolved[2]].color : '#64748B',
-                    }}
-                  >
-                    {activeCodon.resolved[2]}
-                  </strong>{' '}
-                  ({selectedAge <= 3 ? '0%' : selectedAge === 4 ? '50%' : '100%'})
-                </span>
-              </div>
-            </>
-          )}
-        </div>
-      )}
-    </div>
-  );
+export function ChromosomeMatrix(props: ChromosomeMatrixProps) {
+  return <DnaHelixMatrix {...props} />;
 }
 
 /* ============================================================================
