@@ -1,10 +1,8 @@
 import {
   AgeTier,
   BuildingClass,
-  ChassisType,
   CoreBase,
   FactionProfile,
-  MorphologySpec,
   UnitClass,
 } from './genomeTypes';
 import {
@@ -12,7 +10,6 @@ import {
   IsoPalette,
   OBLIQUE_Y_SCALE,
   Vec2,
-  Vec3,
   drawExtrudedPolygon,
   drawGroundShadow,
   drawIsoCylinder,
@@ -31,7 +28,7 @@ export type SpriteSurface = OffscreenCanvas | HTMLCanvasElement;
 
 /** 8 isometric facing directions (every 45°); dir=6 is front-right isometric (+45° SE) */
 export type UnitDirection = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
-/** 0 = idle, 1 = walkA, 2 = walkB, 3 = attack swing/recoil */
+/** 0 = idle, 1 = walkA, 2 = walkB, 3 = attack/work swing */
 export type UnitAnimFrame = 0 | 1 | 2 | 3;
 
 export const UNIT_SHEET_COLS = 4 as const;
@@ -55,7 +52,6 @@ export interface UnitSpriteSheet {
   cols: 4;
   rows: 8;
   sheets: Record<UnitClass, SpriteSurface>;
-  /** Convenience alias matching BakedSpriteSet.units */
   units: Record<UnitClass, SpriteSurface>;
 }
 
@@ -70,33 +66,21 @@ export interface SheetRect {
 
 const spriteCache = new Map<string, BakedSpriteSet>();
 const unitSheetCache = new Map<string, UnitSpriteSheet>();
+const patternTileCache = new Map<string, SpriteSurface>();
 
 const UNIT_CLASSES: readonly UnitClass[] = ['worker', 'vanguard', 'flanker', 'ranged', 'apex'];
 const BUILDING_CLASSES: readonly BuildingClass[] = ['nexus', 'house', 'barracks', 'tower', 'fort'];
 
-/**
- * Maps discrete direction index (0..7) to world yaw in radians.
- * dir = 5 -> 0 (East)
- * dir = 6 -> +PI/4 (South-East, classic front-right isometric)
- * dir = 7 -> +PI/2 (South)
- * dir = 0 -> +3PI/4 (South-West)
- * dir = 1 -> PI (West)
- * dir = 2 -> -3PI/4 (North-West)
- * dir = 3 -> -PI/2 (North)
- * dir = 4 -> -PI/4 (North-East)
- */
 export function dirToYaw(dir: number): number {
   const norm = ((Math.round(dir) % 8) + 8) % 8;
   return ((norm - 5) * Math.PI) / 4;
 }
 
-/** Exact inverse of dirToYaw: maps facing angle (atan2(dy, dx)) to discrete 0..7 direction */
 export function facingToDir(facing: number): UnitDirection {
   const step = Math.round(facing / (Math.PI / 4));
   return ((((step + 5) % 8) + 8) % 8) as UnitDirection;
 }
 
-/** Returns source rectangle in a UnitSpriteSheet for a given (dir, frame) */
 export function getUnitSheetRect(dir: number, frame: number, cellSize: number): SheetRect {
   const d = ((Math.round(dir) % UNIT_SHEET_ROWS) + UNIT_SHEET_ROWS) % UNIT_SHEET_ROWS;
   const f = ((Math.round(frame) % UNIT_SHEET_COLS) + UNIT_SHEET_COLS) % UNIT_SHEET_COLS;
@@ -108,13 +92,7 @@ export function getUnitSheetRect(dir: number, frame: number, cellSize: number): 
   };
 }
 
-function createSurface(
-  width: number,
-  height = width
-): {
-  canvas: SpriteSurface;
-  ctx: Ctx2D;
-} {
+function createSurface(width: number, height = width): { canvas: SpriteSurface; ctx: Ctx2D } {
   if (typeof OffscreenCanvas !== 'undefined') {
     const canvas = new OffscreenCanvas(width, height);
     const ctx = canvas.getContext('2d');
@@ -123,1628 +101,1595 @@ function createSurface(
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Kan geen 2D canvas context maken voor spriteBaker.');
+  }
   return { canvas, ctx };
 }
 
-interface MaterialBundle {
-  hull: IsoPalette;
-  sub: IsoPalette;
-  accent: IsoPalette;
-  team: IsoPalette;
-  metal: IsoPalette;
-  gold: IsoPalette;
-  obsidian: IsoPalette;
-  glow: string;
+function hashStr(s: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
 }
 
-/** Builds Age-aware Relic Bronze & Biogenetic material palettes */
-function buildMaterials(
-  morph: MorphologySpec,
-  teamColor: string,
-  age: AgeTier
-): MaterialBundle {
-  // Age I feels raw/forged; Age IV feels masterwork gilded/luminous
-  const primary =
-    age === 1
-      ? mixColors(morph.primaryColor, '#756352', 0.26)
-      : age === 4
-      ? shadeColor(morph.primaryColor, 1.08)
-      : morph.primaryColor;
-
-  const secondary =
-    age === 1
-      ? mixColors(morph.secondaryColor, '#3E3834', 0.25)
-      : morph.secondaryColor;
-
-  const accent =
-    age === 1
-      ? mixColors(morph.accentColor, '#9A856C', 0.25)
-      : age === 4
-      ? mixColors(morph.accentColor, '#F8E3A3', 0.24)
-      : morph.accentColor;
-
+function makePalette(base: string, rim?: string, outline?: string): IsoPalette {
   return {
-    hull: {
-      base: primary,
-      top: shadeColor(primary, age >= 3 ? 1.24 : 1.16),
-      rim: age >= 4 ? '#FFF6D6' : accent,
-      outline: '#0B0F17',
-    },
-    sub: {
-      base: secondary,
-      top: shadeColor(secondary, 1.15),
-      rim: shadeColor(secondary, 1.45),
-      outline: '#090C12',
-    },
-    accent: {
-      base: accent,
-      top: shadeColor(accent, 1.22),
-      rim: '#FFF8E1',
-      outline: '#0B0F17',
-    },
-    team: {
-      base: teamColor,
-      top: shadeColor(teamColor, 1.24),
-      rim: '#FFFFFF',
-      outline: '#0A0E16',
-    },
-    metal: {
-      base: age === 1 ? '#575E6B' : '#3C4657',
-      top: age === 1 ? '#7B8494' : '#65748A',
-      rim: '#DCE6F5',
-      outline: '#090D14',
-    },
-    gold: {
-      base: '#D4A13B',
-      top: '#F5CD67',
-      rim: '#FFF7D6',
-      outline: '#2B1F0B',
-    },
-    obsidian: {
-      base: '#231D33',
-      top: '#3D3259',
-      rim: morph.glowColor,
-      outline: '#07060C',
-    },
-    glow: morph.glowColor,
+    base,
+    top: shadeColor(base, 0.2),
+    sideLit: shadeColor(base, -0.04),
+    sideDark: shadeColor(base, -0.32),
+    rim: rim ?? shadeColor(base, 0.45),
+    outline: outline ?? shadeColor(base, -0.62),
   };
 }
 
-/** Resolves Pos2 awakened genes active in Age III (50%) and Age IV (100%) */
-function getAwakenedPos2Bases(profile: FactionProfile, age: AgeTier): CoreBase[] {
-  if (age < 3) return [];
-  const raw = profile.ages?.[age]?.awakenedLatentBases ?? [];
-  const unique: CoreBase[] = [];
-  for (const b of raw) {
-    if (!unique.includes(b)) unique.push(b);
-  }
-  if (unique.length === 0) {
-    unique.push(profile.secondaryBase);
-    if (profile.dominantBase !== profile.secondaryBase) {
-      unique.push(profile.dominantBase);
-    }
-  }
-  return age === 3 ? unique.slice(0, 1) : unique.slice(0, 2);
-}
+// ---------------------------------------------------------------------------
+// 1. PROCEDURAL DNA MICRO-TEXTURE GENERATOR (All 8 Bases: F, V, A, K, S, X, O, N)
+// ---------------------------------------------------------------------------
 
-/** Generates a DNA-driven 2D polygon footprint in local space (forward = +X) */
-function makeDnaFootprint(
-  radius: number,
-  sides: number,
-  morph: MorphologySpec,
-  stretchX = 1,
-  stretchY = 1
-): Vec2[] {
-  const isSymmetric = morph.symmetryScore >= 0.48;
-  const jagged = morph.jaggedness;
-  const ptsCount = isSymmetric ? sides : Math.max(6, sides + 2);
-  const pts: Vec2[] = [];
+export function getDnaSwatchCanvas(
+  base: CoreBase,
+  primary: string,
+  accent: string,
+  age: AgeTier = 3,
+  tileSize = 24
+): SpriteSurface {
+  const key = `${base}|${primary}|${accent}|${age}|${tileSize}`;
+  const cached = patternTileCache.get(key);
+  if (cached) return cached;
 
-  for (let i = 0; i < ptsCount; i++) {
-    const a = (i / ptsCount) * Math.PI * 2;
-    let r = radius;
-    if (!isSymmetric) {
-      const spike = i % 2 === 0 ? 1 + jagged * 0.24 : 1 - jagged * 0.14;
-      const asym = 1 + Math.sin(i * 2.4 + morph.armorBulk * 4.5) * (1 - morph.symmetryScore) * 0.14;
-      r = radius * spike * asym;
-    } else if (morph.organicCurve > 0.55) {
-      // Sleek organic teardrop / carapace contour
-      r = radius * (0.94 + Math.cos(a) * 0.1 + Math.cos(a * 2) * 0.08);
-    } else if (morph.armorBulk > 0.58) {
-      // Broad armored bevel
-      r = radius * (0.98 + Math.abs(Math.sin(a)) * 0.08);
-    }
-    pts.push({
-      x: Math.cos(a) * r * stretchX,
-      y: Math.sin(a) * r * stretchY,
-    });
-  }
-  return pts;
-}
+  const { canvas, ctx } = createSurface(tileSize, tileSize);
+  const s = tileSize;
 
-/** Subtle grounded team-allegiance marker ring (replaces flat neon circles) */
-function drawUnitGroundMarker(
-  ctx: Ctx2D,
-  cx: number,
-  cy: number,
-  radius: number,
-  yaw: number,
-  teamColor: string
-): void {
-  const rx = radius;
-  const ry = radius * OBLIQUE_Y_SCALE;
+  // Base fill
+  ctx.fillStyle = primary;
+  ctx.fillRect(0, 0, s, s);
+
+  const dark = shadeColor(primary, -0.34);
+  const light = shadeColor(primary, 0.26);
+  const hi = mixColors(accent, '#FFFFFF', 0.28);
+  const crisp = age >= 4 ? 0.92 : age >= 2 ? 0.78 : 0.65;
 
   ctx.save();
-  // Thin architectural brass-tinted team ring on ground plane z=0
-  ctx.strokeStyle = withAlpha(teamColor, 0.72);
-  ctx.lineWidth = 1.65;
-  ctx.beginPath();
-  ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
-  ctx.stroke();
-
-  // Subtle facing chevron pip on the ground ring
-  const tip = projectIso(radius + 3.2, 0, 0, yaw, cx, cy);
-  const left = projectIso(radius - 1.2, -2.8, 0, yaw, cx, cy);
-  const right = projectIso(radius - 1.2, 2.8, 0, yaw, cx, cy);
-  ctx.fillStyle = withAlpha(teamColor, 0.9);
-  ctx.beginPath();
-  ctx.moveTo(tip.x, tip.y);
-  ctx.lineTo(left.x, left.y);
-  ctx.lineTo(right.x, right.y);
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
-}
-
-/** Draws animated chassis parts filtered by depth layer ('back' = behind hull, 'front' = in front) */
-function drawUnitChassisLayer(
-  ctx: Ctx2D,
-  cx: number,
-  cy: number,
-  scale: number,
-  chassis: ChassisType,
-  yaw: number,
-  frame: UnitAnimFrame,
-  mat: MaterialBundle,
-  age: AgeTier,
-  layer: 'back' | 'front'
-): void {
-  const s = scale;
-  const depthPass = (ry: number) => (layer === 'back' ? ry < 0 : ry >= 0);
-
-  if (chassis === 'bipedal') {
-    // Articulated left (-1) and right (+1) strider legs with stride A / stride B / attack lunge
-    const legs: Array<{ side: -1 | 1; stride: number; lift: number }> = [
-      {
-        side: -1,
-        stride: frame === 1 ? 5.2 * s : frame === 2 ? -4.6 * s : frame === 3 ? 3.4 * s : 0.6 * s,
-        lift: frame === 1 ? 2.4 * s : 0,
-      },
-      {
-        side: 1,
-        stride: frame === 1 ? -4.6 * s : frame === 2 ? 5.2 * s : frame === 3 ? -3.6 * s : -0.6 * s,
-        lift: frame === 2 ? 2.4 * s : 0,
-      },
-    ];
-
-    for (const leg of legs) {
-      const hipPos = projectIso(0, leg.side * 6.5 * s, 0, yaw, cx, cy);
-      if (!depthPass(hipPos.ry)) continue;
-
-      const hip: Vec3 = { x: -1 * s, y: leg.side * 6.4 * s, z: 7.2 * s };
-      const knee: Vec3 = {
-        x: leg.stride * 0.55 + 1.4 * s,
-        y: leg.side * 8.2 * s,
-        z: 4.2 * s + leg.lift * 0.7,
-      };
-      const foot: Vec3 = {
-        x: leg.stride,
-        y: leg.side * 7.6 * s,
-        z: 0.9 * s + leg.lift,
-      };
-
-      // Foot armor pad
-      const footPoly = makeRectPoly(6.4 * s, 4.0 * s, foot.x + 1 * s, foot.y, 1.0 * s);
-      drawExtrudedPolygon(
-        ctx,
-        footPoly,
-        Math.max(0, foot.z - 0.9 * s),
-        foot.z + 1.4 * s,
-        yaw,
-        age >= 2 ? mat.sub : mat.metal,
-        cx,
-        cy,
-        { outlineWidth: 0.8 }
-      );
-
-      // Shin & Thigh struts
-      drawIsoStrut(ctx, foot, knee, 2.7 * s, yaw, mat.sub.base, cx, cy, mat.accent.base);
-      drawIsoStrut(ctx, knee, hip, 3.1 * s, yaw, mat.hull.base, cx, cy, mat.accent.base);
-    }
-  } else if (chassis === 'insectoid') {
-    // 6 articulated spider/mantis legs with alternating tripod gait
-    const anchors: Array<{ side: -1 | 1; idx: 0 | 1 | 2; baseX: number; spreadX: number; spreadY: number }> = [
-      { side: -1, idx: 0, baseX: 5.5, spreadX: 11.5, spreadY: -12.5 },
-      { side: -1, idx: 1, baseX: 0.0, spreadX: 0.5, spreadY: -15.5 },
-      { side: -1, idx: 2, baseX: -5.5, spreadX: -11.5, spreadY: -12.5 },
-      { side: 1, idx: 0, baseX: 5.5, spreadX: 11.5, spreadY: 12.5 },
-      { side: 1, idx: 1, baseX: 0.0, spreadX: 0.5, spreadY: 15.5 },
-      { side: 1, idx: 2, baseX: -5.5, spreadX: -11.5, spreadY: 12.5 },
-    ];
-
-    for (const a of anchors) {
-      const midWorld = projectIso(a.spreadX * 0.6 * s, a.spreadY * 0.6 * s, 0, yaw, cx, cy);
-      if (!depthPass(midWorld.ry)) continue;
-
-      // Tripod A = (L0, R1, L2), Tripod B = (R0, L1, R2)
-      const isTripodA = (a.side === -1 && a.idx !== 1) || (a.side === 1 && a.idx === 1);
-      let swing = 0;
-      let lift = 0;
-      let rearUp = 0;
-
-      if (frame === 1) {
-        swing = isTripodA ? 3.8 * s : -3.2 * s;
-        lift = isTripodA ? 3.2 * s : 0;
-      } else if (frame === 2) {
-        swing = isTripodA ? -3.2 * s : 3.8 * s;
-        lift = isTripodA ? 0 : 3.2 * s;
-      } else if (frame === 3 && a.idx === 0) {
-        // Front mantis legs rear up aggressively on attack!
-        swing = 4.6 * s;
-        lift = 5.4 * s;
-        rearUp = 3.2 * s;
-      }
-
-      const coxa: Vec3 = { x: a.baseX * s, y: a.side * 5.2 * s, z: 5.8 * s };
-      const knee: Vec3 = {
-        x: (a.baseX + (a.spreadX - a.baseX) * 0.58) * s + swing * 0.6,
-        y: a.spreadY * 0.68 * s,
-        z: 9.2 * s + lift * 0.75 + rearUp,
-      };
-      const tip: Vec3 = {
-        x: a.spreadX * s + swing,
-        y: a.spreadY * s,
-        z: 0.5 * s + lift,
-      };
-
-      drawIsoStrut(ctx, coxa, knee, 2.2 * s, yaw, mat.sub.base, cx, cy, mat.accent.base);
-      drawIsoStrut(ctx, knee, tip, 1.7 * s, yaw, mat.accent.base, cx, cy);
-    }
-  } else if (chassis === 'tracked') {
-    // Heavy twin 2.5D extruded armored track sponsons with animated grouser treads
-    const treadPhase = frame === 1 ? 0.34 : frame === 2 ? 0.68 : frame === 3 ? -0.22 : 0;
-    const recoilShift = frame === 3 ? -1.4 * s : 0;
-
-    for (const side of [-1, 1] as const) {
-      const trackCenter = projectIso(0, side * 10.2 * s, 0, yaw, cx, cy);
-      if (!depthPass(trackCenter.ry)) continue;
-
-      const trackPoly = makeRectPoly(22.5 * s, 5.8 * s, recoilShift, side * 10.2 * s, 1.8 * s);
-      drawExtrudedPolygon(ctx, trackPoly, 0, 5.4 * s, yaw, mat.metal, cx, cy, {
-        outlineWidth: 0.9,
-      });
-
-      // Armored mudguard skirt on top of track (Age II+ gets team stripe)
-      const skirtPoly = makeRectPoly(19.5 * s, 4.4 * s, recoilShift, side * 10.0 * s, 1.0 * s);
-      drawExtrudedPolygon(
-        ctx,
-        skirtPoly,
-        5.2 * s,
-        6.8 * s,
-        yaw,
-        age >= 2 ? mat.sub : mat.metal,
-        cx,
-        cy,
-        { outlineWidth: 0.75 }
-      );
-
-      // Animated tread cleats moving along the track top & outer flank
-      ctx.save();
-      ctx.strokeStyle = '#CBD5E1';
-      ctx.lineWidth = Math.max(1.1, 1.4 * s);
-      const count = 5;
-      for (let i = 0; i < count; i++) {
-        const u = ((i / count + treadPhase) % 1 + 1) % 1;
-        const tx = (-9.0 + u * 18.0) * s + recoilShift;
-        const pA = projectIso(tx, side * 7.8 * s, 5.45 * s, yaw, cx, cy);
-        const pB = projectIso(tx, side * 12.6 * s, 5.45 * s, yaw, cx, cy);
-        ctx.beginPath();
-        ctx.moveTo(pA.x, pA.y);
-        ctx.lineTo(pB.x, pB.y);
-        ctx.stroke();
-      }
-
-      // Rear exhaust stack glow on walk/attack frames
-      if (frame !== 0) {
-        const exh = projectIso(-11.5 * s + recoilShift, side * 8.4 * s, 6.2 * s, yaw, cx, cy);
-        const puffR = (frame === 3 ? 3.8 : 2.5) * s;
-        const puffGrad = ctx.createRadialGradient(exh.x, exh.y, 0.3, exh.x, exh.y, puffR);
-        puffGrad.addColorStop(0, frame === 3 ? 'rgba(251, 191, 36, 0.85)' : 'rgba(148, 163, 184, 0.65)');
-        puffGrad.addColorStop(1, 'rgba(148, 163, 184, 0)');
-        ctx.fillStyle = puffGrad;
-        ctx.beginPath();
-        ctx.arc(exh.x, exh.y, puffR, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.restore();
-    }
-  } else if (chassis === 'hover' && layer === 'back') {
-    // Anti-grav ground glow cushion + animated pulsing levitation ring on z = 0.6..2.2
-    const pulse = frame === 1 ? 1.12 : frame === 2 ? 0.88 : frame === 3 ? 1.2 : 1.0;
-    const hoverZ = (frame === 1 ? 7.2 : frame === 2 ? 4.4 : frame === 3 ? 6.4 : 5.6) * s;
-
-    const pGround = projectIso(0, 0, 0.4, yaw, cx, cy);
-    const glowR = 17.5 * s * pulse;
-    ctx.save();
-    const grad = ctx.createRadialGradient(pGround.x, pGround.y, 1.5, pGround.x, pGround.y, glowR);
-    grad.addColorStop(0, withAlpha(mat.glow, 0.62));
-    grad.addColorStop(0.55, withAlpha(mat.glow, 0.22));
-    grad.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.ellipse(pGround.x, pGround.y, glowR, glowR * OBLIQUE_Y_SCALE, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-
-    // Lower animated thruster ring
-    drawIsoRing(
-      ctx,
-      0,
-      0,
-      13.2 * s * pulse,
-      1.6 * s,
-      yaw,
-      mat.glow,
-      1.35 * s,
-      cx,
-      cy,
-      0.35,
-      frame === 2
-    );
-
-    // Underslung levitation ring housing
-    drawIsoCylinder(ctx, 0, 0, 10.5 * s, hoverZ - 2.4 * s, hoverZ, yaw, mat.sub, cx, cy, {
-      topRadius: 11.4 * s,
-      outlineWidth: 0.8,
-      drawTop: false,
-    });
-  }
-}
-
-/** Draws Age III (50%) & Age IV (100%) physical 2.5D Pos2 gene mutations on units */
-function drawUnitPos2Mutations(
-  ctx: Ctx2D,
-  cx: number,
-  cy: number,
-  scale: number,
-  hullR: number,
-  zMid: number,
-  zTop: number,
-  yaw: number,
-  age: AgeTier,
-  bases: readonly CoreBase[],
-  mat: MaterialBundle
-): void {
-  if (age < 3 || bases.length === 0) return;
-  const s = scale;
-  const isApex = age === 4;
-  const amp = isApex ? 1.24 : 0.92;
-
-  for (const base of bases) {
-    if (base === 'F') {
-      // Riveted heavy bastion shoulder blocks & sloped glacis armor
-      for (const side of [-1, 1] as const) {
-        const block = makeRectPoly(10.5 * s * amp, 4.6 * s, -1.0 * s, side * (hullR * 0.96), 1.2 * s);
-        drawExtrudedPolygon(ctx, block, zMid - 1.5 * s, zTop + 2.8 * s * amp, yaw, mat.metal, cx, cy, {
-          topScale: 0.84,
-          outlineWidth: 0.85,
-        });
-        // Rivet highlights
-        const r1 = projectIso(1.5 * s, side * (hullR * 0.96), zTop + 2.9 * s * amp, yaw, cx, cy);
-        const r2 = projectIso(-3.2 * s, side * (hullR * 0.96), zTop + 2.9 * s * amp, yaw, cx, cy);
-        ctx.fillStyle = '#E2E8F0';
-        ctx.beginPath();
-        ctx.arc(r1.x, r1.y, 1.0 * s, 0, Math.PI * 2);
-        ctx.arc(r2.x, r2.y, 1.0 * s, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    } else if (base === 'V') {
-      // Bioluminescent dorsal rib-arches & glowing spore nodules
-      const ribCount = isApex ? 3 : 2;
-      for (let i = 0; i < ribCount; i++) {
-        const rx = (-5.5 + i * 5.0) * s;
-        const pL: Vec3 = { x: rx, y: -hullR * 0.72, z: zTop - 1.0 * s };
-        const pTop: Vec3 = { x: rx, y: 0, z: zTop + 4.4 * s * amp };
-        const pR: Vec3 = { x: rx, y: hullR * 0.72, z: zTop - 1.0 * s };
-        drawIsoStrut(ctx, pL, pTop, 1.8 * s, yaw, '#34D399', cx, cy, '#D1FAE5');
-        drawIsoStrut(ctx, pR, pTop, 1.8 * s, yaw, '#10B981', cx, cy, '#A7F3D0');
-
-        const spore = projectIso(rx, 0, zTop + 4.8 * s * amp, yaw, cx, cy);
-        ctx.fillStyle = withAlpha('#6EE7B7', 0.95);
-        ctx.beginPath();
-        ctx.arc(spore.x, spore.y, (isApex ? 2.4 : 1.9) * s, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    } else if (base === 'A') {
-      // Floating luminous Aether energy halo above unit
-      const haloZ = zTop + (isApex ? 8.2 : 6.0) * s;
-      drawIsoRing(
-        ctx,
-        -1 * s,
-        0,
-        (hullR * 0.85) * (isApex ? 1.1 : 0.95),
-        haloZ,
-        yaw,
-        mat.glow,
-        (isApex ? 2.1 : 1.5) * s,
-        cx,
-        cy,
-        isApex ? 0.55 : 0.35
-      );
-      if (isApex) {
-        drawIsoRing(ctx, -1 * s, 0, hullR * 0.48, haloZ + 2.8 * s, yaw, '#FFFFFF', 1.1 * s, cx, cy, 0.45);
-      }
-    } else if (base === 'K') {
-      // Swept-back arrow/chevron aerodynamic wings
-      for (const side of [-1, 1] as const) {
-        const wingPoly: Vec2[] = [
-          { x: 4.5 * s, y: side * (hullR * 0.65) },
-          { x: -11.5 * s * amp, y: side * (hullR * 1.48 * amp) },
-          { x: -14.5 * s * amp, y: side * (hullR * 1.25 * amp) },
-          { x: -4.5 * s, y: side * (hullR * 0.55) },
-        ];
-        drawExtrudedPolygon(ctx, wingPoly, zMid + 1.5 * s, zTop + 0.8 * s, yaw, mat.accent, cx, cy, {
-          outlineWidth: 0.8,
-        });
-      }
-    } else if (base === 'S') {
-      // Gilded symmetrical golden spire crests
-      for (const side of [-1, 1] as const) {
-        const spireBase = makeRegularPoly(3.0 * s * amp, 4, -2.5 * s, side * (hullR * 0.62));
-        drawIsoSpire(
-          ctx,
-          spireBase,
-          zTop - 0.5 * s,
-          -2.5 * s,
-          side * (hullR * 0.62),
-          zTop + 9.2 * s * amp,
-          yaw,
-          mat.gold,
-          cx,
-          cy
-        );
-      }
-    } else if (base === 'X') {
-      // Asymmetric jagged obsidian dorsal spikes erupting at wild angles
-      const spikes = isApex
-        ? [
-            { x: -4 * s, y: -hullR * 0.55, ax: -8 * s, ay: -hullR * 1.15, h: 11.5 * s },
-            { x: -1 * s, y: hullR * 0.45, ax: -4 * s, ay: hullR * 1.05, h: 9.5 * s },
-            { x: -6 * s, y: 1.5 * s, ax: -11 * s, ay: 3.5 * s, h: 13.0 * s },
-          ]
-        : [
-            { x: -3.5 * s, y: -hullR * 0.5, ax: -7.5 * s, ay: -hullR * 1.05, h: 9.5 * s },
-            { x: -2.0 * s, y: hullR * 0.48, ax: -5.5 * s, ay: hullR * 0.95, h: 8.0 * s },
-          ];
-      for (const sp of spikes) {
-        const poly = makeRegularPoly(2.7 * s, 3, sp.x, sp.y);
-        drawIsoSpire(ctx, poly, zTop - 1.2 * s, sp.ax, sp.ay, zTop + sp.h, yaw, mat.obsidian, cx, cy);
-      }
-    } else if (base === 'O') {
-      // Twin pressurized harvest cylinders / dorsal brass canisters
-      for (const side of [-1, 1] as const) {
-        drawIsoCylinder(
-          ctx,
-          -5.5 * s,
-          side * (hullR * 0.58),
-          3.1 * s * amp,
-          zMid + 1.0 * s,
-          zTop + 5.8 * s * amp,
-          yaw,
-          mat.gold,
-          cx,
-          cy,
-          { outlineWidth: 0.8 }
-        );
-        // Glowing resource gauge ring around canister
-        drawIsoRing(
-          ctx,
-          -5.5 * s,
-          side * (hullR * 0.58),
-          3.2 * s * amp,
-          zTop + 2.8 * s * amp,
-          yaw,
-          '#34D399',
-          1.2 * s,
-          cx,
-          cy,
-          0.35
-        );
-      }
-    } else if (base === 'N') {
-      // Dark angular stealth cowl & glowing triple optical sensor array
-      const cowlPoly: Vec2[] = [
-        { x: 6.0 * s, y: 0 },
-        { x: -6.5 * s, y: -hullR * 0.85 },
-        { x: -11.0 * s * amp, y: 0 },
-        { x: -6.5 * s, y: hullR * 0.85 },
-      ];
-      drawExtrudedPolygon(ctx, cowlPoly, zTop - 0.5 * s, zTop + 3.4 * s * amp, yaw, mat.obsidian, cx, cy, {
-        topScale: 0.72,
-        outlineWidth: 0.85,
-      });
-      // Triple optical sensor pips facing forward
-      for (const oy of [-2.8, 0, 2.8]) {
-        const opt = projectIso(5.2 * s, oy * s, zTop + 1.8 * s, yaw, cx, cy);
-        ctx.fillStyle = '#38BDF8';
-        ctx.beginPath();
-        ctx.arc(opt.x, opt.y, (isApex ? 1.5 : 1.15) * s, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-  }
-}
-
-/** Draws Age IV radiant energy veins & Apex crown crest atop the hull */
-function drawUnitAgeIVCrown(
-  ctx: Ctx2D,
-  cx: number,
-  cy: number,
-  scale: number,
-  hullR: number,
-  zTop: number,
-  yaw: number,
-  mat: MaterialBundle
-): void {
-  const s = scale;
-  // Glowing energy conduits radiating from dorsal core
-  const center = projectIso(-0.5 * s, 0, zTop + 0.6 * s, yaw, cx, cy);
-  ctx.save();
-  ctx.strokeStyle = withAlpha(mat.glow, 0.9);
-  ctx.lineWidth = 1.45 * s;
-  for (const ang of [-2.3, -0.8, 0.8, 2.3]) {
-    const end = projectIso(Math.cos(ang) * hullR * 0.82, Math.sin(ang) * hullR * 0.76, zTop + 0.4 * s, yaw, cx, cy);
-    ctx.beginPath();
-    ctx.moveTo(center.x, center.y);
-    ctx.lineTo(end.x, end.y);
-    ctx.stroke();
-  }
-  ctx.restore();
-
-  // Elevated gilded Apex Crown prism
-  const crownBase = makeRegularPoly(4.2 * s, 6, -1.0 * s, 0);
-  drawIsoSpire(ctx, crownBase, zTop, -1.0 * s, 0, zTop + 6.4 * s, yaw, mat.gold, cx, cy, 0.8);
-}
-
-/** Draws Age II+ team-color shoulder pauldrons / twin war pennants */
-function drawUnitAgeIIHeraldry(
-  ctx: Ctx2D,
-  cx: number,
-  cy: number,
-  scale: number,
-  hullR: number,
-  zMid: number,
-  zTop: number,
-  yaw: number,
-  age: AgeTier,
-  mat: MaterialBundle
-): void {
-  if (age < 2) return;
-  const s = scale;
-
-  // Twin team-colored armored shoulder pauldrons
-  for (const side of [-1, 1] as const) {
-    const pauldron = makeRectPoly(7.2 * s, 3.8 * s, 1.0 * s, side * (hullR * 0.82), 1.0 * s);
-    drawExtrudedPolygon(ctx, pauldron, zMid + 0.4 * s, zTop + 1.2 * s, yaw, mat.team, cx, cy, {
-      topScale: 0.8,
-      outlineWidth: 0.8,
-    });
-  }
-
-  // Rear dorsal team pennant mast on Age II+
-  const mastBase: Vec3 = { x: -hullR * 0.75, y: -hullR * 0.35, z: zTop - 1.0 * s };
-  const mastTop: Vec3 = { x: -hullR * 0.75, y: -hullR * 0.35, z: zTop + (age >= 3 ? 10.5 : 8.2) * s };
-  drawIsoStrut(ctx, mastBase, mastTop, 1.25 * s, yaw, mat.metal.base, cx, cy);
-
-  const pTop = projectIso(mastTop.x, mastTop.y, mastTop.z, yaw, cx, cy);
-  const pMid = projectIso(mastTop.x, mastTop.y, mastTop.z - 4.4 * s, yaw, cx, cy);
-  const pTail = projectIso(mastTop.x - 6.2 * s, mastTop.y - 1.2 * s, mastTop.z - 2.2 * s, yaw, cx, cy);
-  ctx.save();
-  ctx.fillStyle = mat.team.base;
-  ctx.strokeStyle = '#0B0F17';
-  ctx.lineWidth = 0.75;
-  ctx.beginPath();
-  ctx.moveTo(pTop.x, pTop.y);
-  ctx.lineTo(pTail.x, pTail.y);
-  ctx.lineTo(pMid.x, pMid.y);
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
-  ctx.restore();
-}
-
-/** Draws class-specific 2.5D weapons & interactive attack swing/recoil in frame 3 */
-function drawUnitWeapons(
-  ctx: Ctx2D,
-  cx: number,
-  cy: number,
-  scale: number,
-  unitClass: UnitClass,
-  hullR: number,
-  zMid: number,
-  zTop: number,
-  yaw: number,
-  frame: UnitAnimFrame,
-  age: AgeTier,
-  mat: MaterialBundle
-): void {
-  const s = scale;
-  const isAtk = frame === 3;
-  const ageWeaponScale = age === 1 ? 0.92 : age === 2 ? 1.04 : age === 3 ? 1.12 : 1.2;
-
-  if (unitClass === 'worker') {
-    // Rear 2.5D mineral hopper box with crystal ore chunks
-    const hopper = makeRectPoly(7.2 * s, 9.2 * s, -hullR * 0.78, 0, 1.0 * s);
-    drawExtrudedPolygon(ctx, hopper, zMid, zTop + 2.4 * s, yaw, mat.sub, cx, cy, { outlineWidth: 0.85 });
-
-    // Glowing mined crystal chunk inside hopper
-    const chunkPoly = makeRegularPoly(2.6 * s, 5, -hullR * 0.78, 0);
-    drawIsoSpire(ctx, chunkPoly, zTop + 2.0 * s, -hullR * 0.78, 0, zTop + 5.8 * s, yaw, { base: '#10B981', rim: '#D1FAE5' }, cx, cy, 0.65);
-
-    // Front twin articulated mining prongs
-    const thrust = isAtk ? 4.4 * s : 0;
-    const zArm = zMid + 2.6 * s;
-    for (const side of [-1, 1] as const) {
-      drawIsoStrut(
-        ctx,
-        { x: hullR * 0.55, y: side * 4.8 * s, z: zArm },
-        { x: hullR * 1.38 + thrust, y: side * (isAtk ? 2.2 : 3.4) * s, z: zArm - 0.8 * s },
-        2.0 * s,
-        yaw,
-        mat.accent.base,
-        cx,
-        cy
-      );
-    }
-
-    // Cutting beam spark at tip
-    const tip = projectIso(hullR * 1.48 + thrust, 0, zArm - 0.6 * s, yaw, cx, cy);
-    ctx.save();
-    ctx.fillStyle = isAtk ? '#6EE7B7' : '#34D399';
-    ctx.beginPath();
-    ctx.arc(tip.x, tip.y, (isAtk ? 4.4 : 2.5) * s, 0, Math.PI * 2);
-    ctx.fill();
-    if (isAtk) {
-      ctx.strokeStyle = '#ECFDF5';
-      ctx.lineWidth = 1.4 * s;
+  switch (base) {
+    case 'F': {
+      // Ferro: hammered steel plate seams, diagonal brushed sheen & rivets
+      ctx.strokeStyle = withAlpha(dark, 0.85 * crisp);
+      ctx.lineWidth = Math.max(1, s * 0.06);
+      ctx.strokeRect(0.5, 0.5, s - 1, s - 1);
       ctx.beginPath();
-      ctx.arc(tip.x, tip.y, 6.2 * s, 0, Math.PI * 2);
+      ctx.moveTo(0, s * 0.5);
+      ctx.lineTo(s, s * 0.5);
+      ctx.moveTo(s * 0.5, 0);
+      ctx.lineTo(s * 0.5, s * 0.5);
       ctx.stroke();
-    }
-    ctx.restore();
-  } else if (unitClass === 'vanguard') {
-    // Heavy 2.5D extruded tower shield on left-front prow + heavy melee pike/glaive on right
-    const shieldShift = isAtk ? 2.5 * s : 0;
-    const shieldPoly: Vec2[] = [
-      { x: hullR * 0.82 + shieldShift, y: -9.5 * s * ageWeaponScale },
-      { x: hullR * 1.24 + shieldShift, y: -4.2 * s * ageWeaponScale },
-      { x: hullR * 1.24 + shieldShift, y: 4.2 * s * ageWeaponScale },
-      { x: hullR * 0.82 + shieldShift, y: 9.5 * s * ageWeaponScale },
-      { x: hullR * 0.56 + shieldShift, y: 6.2 * s * ageWeaponScale },
-      { x: hullR * 0.56 + shieldShift, y: -6.2 * s * ageWeaponScale },
-    ];
-    drawExtrudedPolygon(
-      ctx,
-      shieldPoly,
-      zMid - 2.6 * s,
-      zTop + 2.8 * s * ageWeaponScale,
-      yaw,
-      age >= 2 ? mat.team : mat.accent,
-      cx,
-      cy,
-      { outlineWidth: 0.95 }
-    );
 
-    // Metallic rim bar on shield face
-    drawIsoStrut(
-      ctx,
-      { x: hullR * 1.18 + shieldShift, y: -5.2 * s, z: zTop + 2.2 * s },
-      { x: hullR * 1.18 + shieldShift, y: 5.2 * s, z: zTop + 2.2 * s },
-      1.6 * s,
-      yaw,
-      mat.gold.base,
-      cx,
-      cy
-    );
-
-    // Right-flank heavy shock pike (thrusts forward in attack frame 3)
-    const thrust = isAtk ? 7.4 * s : 0;
-    const shaftY = -hullR * 0.88;
-    const pikeZ = zMid + 3.8 * s;
-    drawIsoStrut(
-      ctx,
-      { x: -4.0 * s + thrust * 0.5, y: shaftY, z: pikeZ },
-      { x: (hullR + 11.5 * ageWeaponScale) + thrust, y: shaftY * 0.72, z: pikeZ + 1.2 * s },
-      2.3 * s,
-      yaw,
-      '#E2E8F0',
-      cx,
-      cy,
-      '#FFFFFF'
-    );
-
-    // Pike glowing spearhead / attack slash arc
-    const tip = projectIso((hullR + 13.5 * ageWeaponScale) + thrust, shaftY * 0.68, pikeZ + 1.4 * s, yaw, cx, cy);
-    ctx.save();
-    ctx.fillStyle = isAtk ? '#FFFFFF' : mat.glow;
-    ctx.beginPath();
-    ctx.arc(tip.x, tip.y, (isAtk ? 3.8 : 2.1) * s, 0, Math.PI * 2);
-    ctx.fill();
-    if (isAtk) {
-      ctx.strokeStyle = withAlpha(mat.glow, 0.88);
-      ctx.lineWidth = 2.4 * s;
+      // Brushed metal sheen
+      ctx.strokeStyle = withAlpha(light, 0.5 * crisp);
+      ctx.lineWidth = Math.max(0.8, s * 0.045);
       ctx.beginPath();
-      ctx.arc(tip.x - 2, tip.y, 7.5 * s, -0.9, 0.9);
+      ctx.moveTo(s * 0.12, s * 0.36);
+      ctx.lineTo(s * 0.38, s * 0.12);
+      ctx.moveTo(s * 0.56, s * 0.88);
+      ctx.lineTo(s * 0.88, s * 0.56);
       ctx.stroke();
-    }
-    ctx.restore();
-  } else if (unitClass === 'flanker') {
-    // Twin forward-swept 3D kinetic blades / mantis scythes + rear plasma thruster
-    const lunge = isAtk ? 5.8 * s : 0;
-    for (const side of [-1, 1] as const) {
-      const bladePoly: Vec2[] = [
-        { x: 1.0 * s, y: side * (hullR * 0.62) },
-        { x: (hullR + 11.5 * ageWeaponScale) + lunge, y: side * (isAtk ? 4.8 : 9.4) * s },
-        { x: (hullR + 3.0) + lunge * 0.5, y: side * (hullR * 0.28) },
+
+      // Corner rivets
+      ctx.fillStyle = withAlpha(hi, 0.85 * crisp);
+      const pts = [
+        [0.16, 0.16],
+        [0.84, 0.16],
+        [0.16, 0.66],
+        [0.84, 0.66],
       ];
-      drawExtrudedPolygon(ctx, bladePoly, zMid + 1.4 * s, zMid + 3.4 * s, yaw, mat.accent, cx, cy, {
-        outlineWidth: 0.8,
-      });
-
-      if (isAtk) {
-        const bTip = projectIso((hullR + 12.2 * ageWeaponScale) + lunge, side * 4.8 * s, zMid + 2.8 * s, yaw, cx, cy);
-        ctx.save();
-        ctx.strokeStyle = withAlpha(mat.glow, 0.9);
-        ctx.lineWidth = 2.0 * s;
+      for (const [rx, ry] of pts) {
         ctx.beginPath();
-        ctx.moveTo(bTip.x, bTip.y);
-        ctx.lineTo(bTip.x + Math.cos(yaw) * 6 * s, bTip.y + Math.sin(yaw) * 6 * s * OBLIQUE_Y_SCALE);
-        ctx.stroke();
-        ctx.restore();
+        ctx.arc(s * rx, s * ry, Math.max(1.1, s * 0.06), 0, Math.PI * 2);
+        ctx.fill();
       }
+      break;
     }
 
-    // Rear booster core glow
-    const thruster = projectIso(-hullR * 1.08, 0, zMid + 2.0 * s, yaw, cx, cy);
-    ctx.save();
-    ctx.fillStyle = mat.glow;
-    ctx.beginPath();
-    ctx.arc(thruster.x, thruster.y, (isAtk ? 4.2 : 3.0) * s, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  } else if (unitClass === 'ranged') {
-    // Elevated cylindrical gun turret + long shaded cannon barrel + muzzle flash recoil on frame 3
-    const recoil = isAtk ? -3.4 * s : 0;
-    drawIsoCylinder(ctx, -1.0 * s + recoil * 0.35, 0, 6.2 * s, zTop - 0.5 * s, zTop + 4.4 * s, yaw, mat.sub, cx, cy, {
-      topRadius: 5.2 * s,
-      outlineWidth: 0.85,
-    });
-
-    const barrelZ = zTop + 2.6 * s;
-    const barrelLen = (hullR + 12.5 * ageWeaponScale) + recoil;
-    drawIsoStrut(
-      ctx,
-      { x: 2.0 * s + recoil, y: 0, z: barrelZ },
-      { x: barrelLen, y: 0, z: barrelZ + 0.8 * s },
-      (age >= 2 ? 3.5 : 2.7) * s,
-      yaw,
-      mat.metal.base,
-      cx,
-      cy,
-      '#E2E8F0'
-    );
-
-    // Age III+ plasma rail glow strip along cannon
-    if (age >= 3) {
-      drawIsoStrut(
-        ctx,
-        { x: 6.5 * s + recoil, y: 0, z: barrelZ + 1.2 * s },
-        { x: barrelLen - 1.5 * s, y: 0, z: barrelZ + 1.6 * s },
-        1.25 * s,
-        yaw,
-        mat.glow,
-        cx,
-        cy,
-        '#FFFFFF'
-      );
-    }
-
-    // Optical sensor dome on turret top
-    const opt = projectIso(-1.5 * s + recoil * 0.35, 0, zTop + 4.6 * s, yaw, cx, cy);
-    ctx.fillStyle = mat.team.base;
-    ctx.beginPath();
-    ctx.arc(opt.x, opt.y, 2.4 * s, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Attack muzzle flash star
-    if (isAtk) {
-      const muz = projectIso(barrelLen + 2.5 * s, 0, barrelZ + 0.9 * s, yaw, cx, cy);
-      ctx.save();
-      const grad = ctx.createRadialGradient(muz.x, muz.y, 0.5, muz.x, muz.y, 7.2 * s);
-      grad.addColorStop(0, '#FFFFFF');
-      grad.addColorStop(0.45, mat.glow);
-      grad.addColorStop(1, 'rgba(255,255,255,0)');
-      ctx.fillStyle = grad;
+    case 'V': {
+      // Vita: organic leaf veins & bio-scales
+      ctx.fillStyle = withAlpha(dark, 0.45 * crisp);
       ctx.beginPath();
-      ctx.arc(muz.x, muz.y, 7.2 * s, 0, Math.PI * 2);
+      ctx.arc(s * 0.5, s * 0.5, s * 0.4, 0, Math.PI);
       ctx.fill();
-      ctx.restore();
-    }
-  } else if (unitClass === 'apex') {
-    // Colossal twin siege cannons + glowing central Triplet Reactor Spire
-    const recoil = isAtk ? -2.8 * s : 0;
-    const gunZ = zTop + 1.8 * s;
+      ctx.beginPath();
+      ctx.arc(0, s, s * 0.4, Math.PI, Math.PI * 2);
+      ctx.arc(s, s, s * 0.4, Math.PI, Math.PI * 2);
+      ctx.fill();
 
-    for (const side of [-1, 1] as const) {
-      const podPoly = makeRectPoly(11.0 * s, 4.6 * s, 1.5 * s + recoil * 0.4, side * (hullR * 0.88), 1.0 * s);
-      drawExtrudedPolygon(ctx, podPoly, zMid + 1.5 * s, zTop + 3.4 * s, yaw, mat.sub, cx, cy, {
-        outlineWidth: 0.85,
-      });
-
-      const barrelTipX = (hullR + 11.5 * ageWeaponScale) + recoil;
-      drawIsoStrut(
-        ctx,
-        { x: 4.5 * s + recoil, y: side * (hullR * 0.88), z: gunZ + 0.8 * s },
-        { x: barrelTipX, y: side * (hullR * 0.88), z: gunZ + 1.3 * s },
-        3.2 * s,
-        yaw,
-        mat.metal.base,
-        cx,
-        cy,
-        '#F8FAFC'
-      );
-
-      if (isAtk) {
-        const muz = projectIso(barrelTipX + 2.2 * s, side * (hullR * 0.88), gunZ + 1.4 * s, yaw, cx, cy);
-        ctx.save();
-        const grad = ctx.createRadialGradient(muz.x, muz.y, 0.5, muz.x, muz.y, 6.5 * s);
-        grad.addColorStop(0, '#FFFFFF');
-        grad.addColorStop(0.5, mat.glow);
-        grad.addColorStop(1, 'rgba(255,255,255,0)');
-        ctx.fillStyle = grad;
-        ctx.beginPath();
-        ctx.arc(muz.x, muz.y, 6.5 * s, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
-      }
+      // Luminous leaf midrib & side veins
+      ctx.strokeStyle = withAlpha(accent, 0.82 * crisp);
+      ctx.lineWidth = Math.max(1, s * 0.055);
+      ctx.beginPath();
+      ctx.moveTo(s * 0.5, s * 0.06);
+      ctx.lineTo(s * 0.5, s * 0.94);
+      ctx.moveTo(s * 0.5, s * 0.32);
+      ctx.lineTo(s * 0.2, s * 0.18);
+      ctx.moveTo(s * 0.5, s * 0.32);
+      ctx.lineTo(s * 0.8, s * 0.18);
+      ctx.moveTo(s * 0.5, s * 0.66);
+      ctx.lineTo(s * 0.16, s * 0.52);
+      ctx.moveTo(s * 0.5, s * 0.66);
+      ctx.lineTo(s * 0.84, s * 0.52);
+      ctx.stroke();
+      break;
     }
 
-    // Elevated central Triplet Reactor Core
-    drawIsoCylinder(ctx, -1.0 * s, 0, 6.8 * s, zTop - 0.5 * s, zTop + 5.2 * s, yaw, mat.gold, cx, cy, {
-      topRadius: 5.5 * s,
-      outlineWidth: 0.9,
-    });
-    const core = projectIso(-1.0 * s, 0, zTop + 5.6 * s, yaw, cx, cy);
-    ctx.save();
-    const coreGrad = ctx.createRadialGradient(core.x, core.y, 0.6, core.x, core.y, (isAtk ? 8.0 : 5.4) * s);
-    coreGrad.addColorStop(0, '#FFFFFF');
-    coreGrad.addColorStop(0.45, mat.glow);
-    coreGrad.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = coreGrad;
-    ctx.beginPath();
-    ctx.arc(core.x, core.y, (isAtk ? 8.0 : 5.4) * s, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
+    case 'A': {
+      // Aether: glowing geometric ley-line circuits & diamond energy nodes
+      ctx.strokeStyle = withAlpha(accent, 0.85 * crisp);
+      ctx.lineWidth = Math.max(1, s * 0.055);
+      ctx.beginPath();
+      ctx.moveTo(0, s * 0.5);
+      ctx.lineTo(s * 0.3, s * 0.5);
+      ctx.lineTo(s * 0.5, s * 0.22);
+      ctx.lineTo(s * 0.7, s * 0.5);
+      ctx.lineTo(s, s * 0.5);
+      ctx.moveTo(s * 0.5, 0);
+      ctx.lineTo(s * 0.5, s * 0.22);
+      ctx.moveTo(s * 0.5, s * 0.78);
+      ctx.lineTo(s * 0.5, s);
+      ctx.stroke();
+
+      ctx.fillStyle = withAlpha(hi, 0.92 * crisp);
+      ctx.beginPath();
+      ctx.moveTo(s * 0.5, s * 0.32);
+      ctx.lineTo(s * 0.66, s * 0.5);
+      ctx.lineTo(s * 0.5, s * 0.68);
+      ctx.lineTo(s * 0.34, s * 0.5);
+      ctx.closePath();
+      ctx.fill();
+      break;
+    }
+
+    case 'K': {
+      // Kinetis: sleek aerodynamic chevrons & speed stripes
+      ctx.fillStyle = withAlpha(dark, 0.45 * crisp);
+      ctx.beginPath();
+      ctx.moveTo(0, s * 0.25);
+      ctx.lineTo(s * 0.5, 0);
+      ctx.lineTo(s, s * 0.25);
+      ctx.lineTo(s, s * 0.48);
+      ctx.lineTo(s * 0.5, s * 0.23);
+      ctx.lineTo(0, s * 0.48);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = withAlpha(accent, 0.9 * crisp);
+      ctx.lineWidth = Math.max(1.2, s * 0.07);
+      ctx.beginPath();
+      ctx.moveTo(0, s * 0.78);
+      ctx.lineTo(s * 0.5, s * 0.48);
+      ctx.lineTo(s, s * 0.78);
+      ctx.stroke();
+      break;
+    }
+
+    case 'S': {
+      // Structura: symmetric ashlar masonry / guild keystone pattern
+      ctx.fillStyle = withAlpha(light, 0.35 * crisp);
+      ctx.fillRect(1, 1, s * 0.44, s * 0.42);
+      ctx.fillRect(s * 0.52, s * 0.52, s * 0.44, s * 0.42);
+
+      ctx.strokeStyle = withAlpha(dark, 0.85 * crisp);
+      ctx.lineWidth = Math.max(1, s * 0.06);
+      ctx.beginPath();
+      ctx.moveTo(0, s * 0.5);
+      ctx.lineTo(s, s * 0.5);
+      ctx.moveTo(s * 0.5, 0);
+      ctx.lineTo(s * 0.5, s * 0.5);
+      ctx.moveTo(0.5, s * 0.5);
+      ctx.lineTo(0.5, s);
+      ctx.stroke();
+
+      // Gold/accent guild keystone trim
+      ctx.strokeStyle = withAlpha(accent, 0.75 * crisp);
+      ctx.lineWidth = Math.max(0.8, s * 0.045);
+      ctx.strokeRect(s * 0.26, s * 0.26, s * 0.48, s * 0.48);
+      break;
+    }
+
+    case 'X': {
+      // Chaos: jagged asymmetric war stripes & obsidian splinters
+      ctx.fillStyle = withAlpha(dark, 0.75 * crisp);
+      ctx.beginPath();
+      ctx.moveTo(0, s * 0.1);
+      ctx.lineTo(s * 0.65, s * 0.38);
+      ctx.lineTo(s * 0.25, s * 0.62);
+      ctx.lineTo(s, s * 0.9);
+      ctx.lineTo(s * 0.68, s);
+      ctx.lineTo(0, s * 0.64);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = withAlpha(accent, 0.92 * crisp);
+      ctx.lineWidth = Math.max(1.2, s * 0.075);
+      ctx.beginPath();
+      ctx.moveTo(s * 0.1, s * 0.92);
+      ctx.lineTo(s * 0.48, s * 0.45);
+      ctx.lineTo(s * 0.32, s * 0.34);
+      ctx.lineTo(s * 0.88, s * 0.06);
+      ctx.stroke();
+      break;
+    }
+
+    case 'O': {
+      // Oikos: woven merchant diamonds & copper filigree dots
+      ctx.strokeStyle = withAlpha(accent, 0.84 * crisp);
+      ctx.lineWidth = Math.max(1, s * 0.055);
+      ctx.beginPath();
+      ctx.moveTo(s * 0.5, 0);
+      ctx.lineTo(s, s * 0.5);
+      ctx.lineTo(s * 0.5, s);
+      ctx.lineTo(0, s * 0.5);
+      ctx.closePath();
+      ctx.stroke();
+
+      ctx.fillStyle = withAlpha(hi, 0.85 * crisp);
+      ctx.beginPath();
+      ctx.arc(s * 0.5, s * 0.5, Math.max(1.4, s * 0.1), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = withAlpha(dark, 0.55 * crisp);
+      ctx.fillRect(0, 0, s * 0.16, s * 0.16);
+      ctx.fillRect(s * 0.84, s * 0.84, s * 0.16, s * 0.16);
+      break;
+    }
+
+    case 'N': {
+      // Nox: layered stealth shadow-cloak chevrons & recessed dark-violet weave
+      ctx.fillStyle = withAlpha(dark, 0.65 * crisp);
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(s * 0.5, s * 0.45);
+      ctx.lineTo(s, 0);
+      ctx.lineTo(s, s * 0.35);
+      ctx.lineTo(s * 0.5, s * 0.8);
+      ctx.lineTo(0, s * 0.35);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = withAlpha(accent, 0.72 * crisp);
+      ctx.lineWidth = Math.max(0.9, s * 0.048);
+      ctx.beginPath();
+      ctx.moveTo(s * 0.12, s * 0.58);
+      ctx.lineTo(s * 0.5, s * 0.92);
+      ctx.lineTo(s * 0.88, s * 0.58);
+      ctx.stroke();
+      break;
+    }
   }
+  ctx.restore();
+
+  if (patternTileCache.size > 128) {
+    const first = patternTileCache.keys().next().value;
+    if (first) patternTileCache.delete(first);
+  }
+  patternTileCache.set(key, canvas);
+  return canvas;
 }
 
-/** Master 2.5D unit renderer for any (unitClass, age, dir, frame) */
-function drawUnit25D(
+function getDnaPattern(
   ctx: Ctx2D,
-  cellSize: number,
+  base: CoreBase,
+  primary: string,
+  accent: string,
+  age: AgeTier,
+  tileSize = 20
+): CanvasPattern | null {
+  const tile = getDnaSwatchCanvas(base, primary, accent, age, tileSize);
+  return ctx.createPattern(tile as CanvasImageSource, 'repeat');
+}
+
+function overlayPatternPath(
+  ctx: Ctx2D,
+  pattern: CanvasPattern | null,
+  alpha: number,
+  drawPath: () => void,
+  patternScale = 0.6
+): void {
+  if (!pattern) return;
+  ctx.save();
+  drawPath();
+  ctx.clip();
+  ctx.globalAlpha = alpha;
+  ctx.scale(patternScale, patternScale);
+  ctx.fillStyle = pattern;
+  ctx.fillRect(-500, -500, 1000, 1000);
+  ctx.restore();
+}
+
+// ---------------------------------------------------------------------------
+// 2. ERA MATERIAL & DNA COLOR RESOLVER
+// ---------------------------------------------------------------------------
+
+interface EraVisualStyle {
+  stone: string;
+  wood: string;
+  roof: string;
+  metal: string;
+  cloth: string;
+  accent: string;
+  glow: string;
+  skin: string;
+  team: string;
+  domBase: CoreBase;
+  secBase: CoreBase;
+  latentBase: CoreBase;
+  hasPos1: boolean; // T2 50%, T3-T5 100%
+  pos1Strength: number;
+  latentStrength: number; // T4 0.5, T5 1.0
+}
+
+function resolveEraStyle(profile: FactionProfile, teamColor: string, age: AgeTier): EraVisualStyle {
+  const m = profile.morphology;
+  const domBase = m.dominantBase;
+  const secBase = profile.secondaryBase;
+  const ageMod = profile.ages[age];
+  const latentBase = ageMod.awakenedLatentBases[0] ?? profile.apexTrait.base;
+  const pos1Strength = age === 1 ? 0 : age === 2 ? 0.5 : 1;
+  const latentStrength = age <= 3 ? 0 : age === 4 ? 0.5 : 1;
+
+  // Deterministic skin tone variation per DNA while remaining natural & readable
+  const h = hashStr(profile.dna);
+  const skinTones = ['#DFB694', '#D4A17A', '#C38B65', '#E5C3A6', '#B27A57'];
+  const skin = skinTones[h % skinTones.length];
+
+  // Era-grounded material palettes blended with DNA identity
+  let stone = '#7C7468';
+  let wood = '#7A5435';
+  let roof = mixColors('#8B6B44', m.primaryColor, 0.36);
+  let metal = '#848C98';
+  let cloth = mixColors(m.primaryColor, teamColor, 0.25);
+
+  if (age === 1) {
+    // Steentijd: raw stone, hide, thatch, warm timber + tribal DNA paint
+    stone = mixColors('#7E776B', m.secondaryColor, 0.22);
+    wood = '#785233';
+    roof = mixColors('#A48752', m.primaryColor, 0.28);
+    metal = '#9B9488'; // flint / bone
+    cloth = mixColors('#8E6F4E', m.primaryColor, 0.45);
+  } else if (age === 2) {
+    // Bronstijd: warm sandstone, terracotta, hammered bronze + DNA dyed cloth
+    stone = mixColors('#B69C77', m.secondaryColor, 0.18);
+    wood = '#835634';
+    roof = mixColors('#B35B3A', m.primaryColor, 0.38);
+    metal = '#C88D48'; // bronze
+    cloth = mixColors(m.primaryColor, '#C88D48', 0.18);
+  } else if (age === 3) {
+    // Middeleeuwen / Gildetijd: ashlar stone, dark oak timber, slate/copper roofs, forged iron
+    stone = mixColors('#8B919A', m.secondaryColor, 0.22);
+    wood = '#5D3E28';
+    roof = mixColors(m.primaryColor, '#334155', 0.35);
+    metal = '#A7B1BE'; // forged steel
+    cloth = mixColors(m.primaryColor, teamColor, 0.28);
+  } else if (age === 4) {
+    // Industrieel: weathered brick, dark cast-iron, brass fittings, coal/steam steel
+    stone = mixColors('#8B4A3B', m.secondaryColor, 0.28);
+    wood = '#4A3931';
+    roof = mixColors('#475569', m.primaryColor, 0.45);
+    metal = '#7C8798'; // cast iron + brass
+    cloth = mixColors(m.primaryColor, '#2A3342', 0.25);
+  } else {
+    // Modern / Biogenetisch: clean composite titanium/glass + vibrant DNA expression
+    stone = mixColors('#CBD5E1', m.primaryColor, 0.28);
+    wood = mixColors('#334155', m.secondaryColor, 0.4);
+    roof = mixColors(m.primaryColor, m.accentColor, 0.28);
+    metal = mixColors('#DCE4EE', m.accentColor, 0.25);
+    cloth = mixColors(m.primaryColor, m.accentColor, 0.22);
+  }
+
+  return {
+    stone,
+    wood,
+    roof,
+    metal,
+    cloth,
+    accent: m.accentColor,
+    glow: m.glowColor,
+    skin,
+    team: teamColor,
+    domBase,
+    secBase,
+    latentBase,
+    hasPos1: pos1Strength > 0,
+    pos1Strength,
+    latentStrength,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 3. 2.5D HUMANOID MANKRACHT RENDERER (Exported for sprites + close-up showcase!)
+// ---------------------------------------------------------------------------
+
+function drawRoundedLimb(
+  ctx: Ctx2D,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  width: number,
+  color: string,
+  outline: string
+): void {
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = outline;
+  ctx.lineWidth = width + Math.max(1.4, width * 0.28);
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x2, y2);
+  ctx.stroke();
+
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x2, y2);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawDnaSigil(
+  ctx: Ctx2D,
+  base: CoreBase,
+  x: number,
+  y: number,
+  r: number,
+  color: string
+): void {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.fillStyle = color;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = Math.max(1, r * 0.28);
+
+  if (base === 'F') {
+    ctx.fillRect(-r * 0.7, -r * 0.7, r * 1.4, r * 1.4);
+  } else if (base === 'V') {
+    ctx.beginPath();
+    ctx.moveTo(0, -r);
+    ctx.quadraticCurveTo(r, 0, 0, r);
+    ctx.quadraticCurveTo(-r, 0, 0, -r);
+    ctx.fill();
+  } else if (base === 'A') {
+    ctx.beginPath();
+    ctx.moveTo(0, -r);
+    ctx.lineTo(r * 0.85, 0);
+    ctx.lineTo(0, r);
+    ctx.lineTo(-r * 0.85, 0);
+    ctx.closePath();
+    ctx.fill();
+  } else if (base === 'K') {
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.7, r * 0.5);
+    ctx.lineTo(0, -r * 0.7);
+    ctx.lineTo(r * 0.7, r * 0.5);
+    ctx.stroke();
+  } else if (base === 'S') {
+    ctx.strokeRect(-r * 0.65, -r * 0.65, r * 1.3, r * 1.3);
+  } else if (base === 'X') {
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.7, -r * 0.7);
+    ctx.lineTo(r * 0.7, r * 0.7);
+    ctx.moveTo(r * 0.7, -r * 0.7);
+    ctx.lineTo(-r * 0.7, r * 0.7);
+    ctx.stroke();
+  } else if (base === 'O') {
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.68, 0, Math.PI * 2);
+    ctx.stroke();
+  } else {
+    ctx.beginPath();
+    ctx.moveTo(0, -r * 0.85);
+    ctx.lineTo(r * 0.8, r * 0.75);
+    ctx.lineTo(-r * 0.8, r * 0.75);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+export function drawUnit25D(
+  ctx: Ctx2D,
+  size: number,
   unitClass: UnitClass,
   profile: FactionProfile,
   teamColor: string,
   age: AgeTier,
-  dir: UnitDirection,
-  frame: UnitAnimFrame
+  dir: UnitDirection = PORTRAIT_DIR,
+  frame: UnitAnimFrame = 0
 ): void {
-  const morph = profile.morphology;
-  const mat = buildMaterials(morph, teamColor, age);
+  const st = resolveEraStyle(profile, teamColor, age);
   const yaw = dirToYaw(dir);
-  const pos2Bases = getAwakenedPos2Bases(profile, age);
+  const cosY = Math.cos(yaw);
+  const sinY = Math.sin(yaw);
+  const flipX = cosY < -0.15 ? -1 : 1;
+  const facingBack = sinY < -0.35;
 
-  // Normalize virtual coordinate system to 96px baseline
-  const u = cellSize / 96;
-  const cx = cellSize * 0.48;
-  const cy = cellSize * 0.61;
+  const cx = size * 0.5;
+  const groundY = size * 0.8;
+  const u = size / 112; // normalized scale unit
 
-  const classScale =
+  // Animation offsets
+  const stride = frame === 1 ? 1 : frame === 2 ? -1 : 0;
+  const swing = frame === 3 ? 1 : 0;
+  const bob = Math.abs(stride) * 2.2 * u + swing * 1.5 * u;
+
+  // Size multiplier per unit class
+  const scale =
     unitClass === 'apex'
-      ? 1.16
-      : unitClass === 'worker'
-      ? 0.84
+      ? 1.26
       : unitClass === 'vanguard'
-      ? 1.02
+      ? 1.06
       : unitClass === 'flanker'
-      ? 0.95
+      ? 1.04
+      : unitClass === 'worker'
+      ? 0.96
       : 0.98;
-  const s = u * classScale;
 
-  // Vertical bob / hover lift per animation frame
-  const isHover = morph.chassis === 'hover';
-  const baseElevation = isHover
-    ? (frame === 1 ? 7.2 : frame === 2 ? 4.4 : frame === 3 ? 6.4 : 5.6) * s
-    : morph.chassis === 'tracked'
-    ? (frame === 1 ? 5.6 : frame === 2 ? 5.1 : 5.3) * s
-    : (frame === 1 || frame === 2 ? 7.0 : frame === 3 ? 5.8 : 6.2) * s;
+  const s = u * scale;
+  const outline = '#090D14';
+  const dnaPattern = getDnaPattern(
+    ctx,
+    st.domBase,
+    st.cloth,
+    st.accent,
+    age,
+    Math.max(14, Math.round(18 * u))
+  );
+  const armorPattern = getDnaPattern(
+    ctx,
+    st.domBase,
+    mixColors(st.metal, st.cloth, 0.35),
+    st.accent,
+    age,
+    Math.max(14, Math.round(18 * u))
+  );
 
-  const ageHeightMult = age === 1 ? 0.88 : age === 2 ? 1.0 : age === 3 ? 1.08 : 1.16;
-  const hullR = (unitClass === 'vanguard' ? 12.8 : unitClass === 'flanker' ? 10.8 : 11.6) * s;
-  const stretchX = unitClass === 'flanker' ? 1.28 : unitClass === 'ranged' ? 1.12 : 1.04;
-  const stretchY = unitClass === 'vanguard' ? 1.08 : 0.96;
-  const hullSides = morph.symmetryScore >= 0.52 ? 6 : 5;
-  const hullPoly = makeDnaFootprint(hullR, hullSides, morph, stretchX, stretchY);
+  // 1. Cast ground shadow + subtle team ring on ground
+  drawGroundShadow(ctx, cx, groundY, 17 * s, 11 * s, 32 * s, { opacity: 0.42 });
+  ctx.save();
+  ctx.strokeStyle = withAlpha(teamColor, 0.42);
+  ctx.lineWidth = Math.max(1.2, 1.8 * u);
+  ctx.beginPath();
+  ctx.ellipse(cx, groundY + 1 * u, 16 * s, 9.5 * s, 0, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
 
-  const zBottom = baseElevation;
-  const zMid = zBottom + 4.8 * s * ageHeightMult;
-  const zTop = zBottom + (unitClass === 'apex' ? 12.6 : 9.4) * s * ageHeightMult;
-
-  // 1. Fixed NW -> SE Ground Shadow (NEVER rotates light direction with yaw!)
-  drawGroundShadow(ctx, cx, cy, hullR * 1.25, hullR * 1.12, zTop, {
-    opacity: 0.44,
-    yaw,
-    poly2D: hullPoly,
-    elevation: isHover ? baseElevation : 0,
-  });
-
-  // 2. Ground allegiance ring with directional chevron
-  drawUnitGroundMarker(ctx, cx, cy, hullR * 1.28, yaw, teamColor);
-
-  // 3. Back-layer animated undercarriage (far legs / far track / hover thruster glow)
-  drawUnitChassisLayer(ctx, cx, cy, s, morph.chassis, yaw, frame, mat, age, 'back');
-
-  // 4. Main 2.5D Extruded Two-Tier Hull
-  const bodyLean = frame === 3 ? (unitClass === 'ranged' ? -1.4 * s : 1.6 * s) : 0;
-  // Lower beveled chassis block
-  drawExtrudedPolygon(ctx, hullPoly, zBottom, zMid, yaw, mat.sub, cx, cy, {
-    offsetX: bodyLean,
-    outlineWidth: 0.95,
-    drawTop: false,
-  });
-
-  // Upper armored carapace deck with 1px NW specular rim highlight
-  const upperPoly = makeDnaFootprint(hullR * 0.93, hullSides, morph, stretchX, stretchY);
-  drawExtrudedPolygon(ctx, upperPoly, zMid, zTop, yaw, mat.hull, cx, cy, {
-    offsetX: bodyLean,
-    topScale: age >= 2 ? 0.86 : 0.9,
-    outlineWidth: 0.95,
-    rimAlpha: 0.85,
-  });
-
-  // 5. Age II+ Team Heraldry (pauldrons + pennant)
-  drawUnitAgeIIHeraldry(ctx, cx, cy, s, hullR, zMid, zTop, yaw, age, mat);
-
-  // 6. Age III & IV Pos2 Gene Physical Ornaments
-  drawUnitPos2Mutations(ctx, cx, cy, s, hullR, zMid, zTop, yaw, age, pos2Bases, mat);
-
-  // 7. Age IV Apex Crown & Glowing Energy Veins
-  if (age === 4) {
-    drawUnitAgeIVCrown(ctx, cx, cy, s, hullR, zTop, yaw, mat);
+  // 2. Latent Pos2 Aura (T4 subtle 50%, T5 full radiant 100%)
+  if (st.latentStrength > 0) {
+    ctx.save();
+    const auraR = (unitClass === 'apex' ? 30 : 21) * s;
+    const grad = ctx.createRadialGradient(
+      cx,
+      groundY - 26 * s,
+      2 * s,
+      cx,
+      groundY - 26 * s,
+      auraR
+    );
+    grad.addColorStop(0, withAlpha(st.glow, 0.24 * st.latentStrength));
+    grad.addColorStop(1, withAlpha(st.glow, 0));
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(cx, groundY - 26 * s, auraR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
   }
 
-  // 8. Class-Specific 2.5D Weaponry & Frame-3 Attack VFX
-  drawUnitWeapons(ctx, cx, cy, s, unitClass, hullR, zMid, zTop, yaw, frame, age, mat);
-
-  // 9. Front-layer animated undercarriage (near legs / near track overlapping lower hull edge)
-  drawUnitChassisLayer(ctx, cx, cy, s, morph.chassis, yaw, frame, mat, age, 'front');
-
-  // 10. Subtle team crest emblem pip on upper deck
-  const crestPos = projectIso(bodyLean - 1.0 * s, 0, zTop + 0.5 * s, yaw, cx, cy);
   ctx.save();
+  ctx.translate(cx, groundY - bob);
+  ctx.scale(flipX, 1);
+
+  // Special mount/chassis base for Flanker (T3+ horse / armored bike / hover-skiff) & Apex
+  if (unitClass === 'flanker' && age >= 3) {
+    const mountY = -12 * s;
+    const mountColor = age === 3 ? '#6E4B32' : age === 4 ? '#4B5563' : mixColors(st.metal, st.cloth, 0.4);
+    const mountDark = shadeColor(mountColor, -0.35);
+
+    if (age === 5) {
+      // Hover-skimmer sleek craft
+      ctx.save();
+      ctx.fillStyle = withAlpha(st.glow, 0.45);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 22 * s, 7 * s, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = mountColor;
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = Math.max(1.3, 1.8 * s);
+      ctx.beginPath();
+      ctx.moveTo(-22 * s, mountY + 3 * s);
+      ctx.lineTo(12 * s, mountY - 5 * s);
+      ctx.lineTo(26 * s, mountY + 2 * s);
+      ctx.lineTo(10 * s, mountY + 9 * s);
+      ctx.lineTo(-18 * s, mountY + 8 * s);
+      ctx.closePath();
+      ctx.fill();
+      overlayPatternPath(ctx, armorPattern, 0.55, () => {
+        ctx.beginPath();
+        ctx.moveTo(-22 * s, mountY + 3 * s);
+        ctx.lineTo(12 * s, mountY - 5 * s);
+        ctx.lineTo(26 * s, mountY + 2 * s);
+        ctx.lineTo(10 * s, mountY + 9 * s);
+        ctx.lineTo(-18 * s, mountY + 8 * s);
+        ctx.closePath();
+      });
+      ctx.stroke();
+      ctx.restore();
+    } else if (age === 4) {
+      // Industrial steam-runner / armored trike
+      drawRoundedLimb(ctx, -14 * s, mountY + 5 * s, 14 * s, mountY + 5 * s, 7 * s, mountColor, outline);
+      for (const wx of [-14 * s, 14 * s]) {
+        ctx.fillStyle = '#1E242E';
+        ctx.strokeStyle = '#9CA3AF';
+        ctx.lineWidth = Math.max(1.2, 1.6 * s);
+        ctx.beginPath();
+        ctx.arc(wx, mountY + 9 * s, 6.2 * s, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+    } else {
+      // Medieval armored warhorse
+      const legA = stride * 5 * s;
+      drawRoundedLimb(ctx, -10 * s, mountY + 2 * s, -12 * s - legA, 1 * s, 3.6 * s, mountDark, outline);
+      drawRoundedLimb(ctx, 10 * s, mountY + 2 * s, 12 * s + legA, 1 * s, 3.6 * s, mountDark, outline);
+      ctx.fillStyle = mountColor;
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = Math.max(1.3, 1.7 * s);
+      ctx.beginPath();
+      ctx.ellipse(0, mountY, 17 * s, 8.5 * s, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      // Horse barding with DNA pattern
+      overlayPatternPath(ctx, dnaPattern, 0.72, () => {
+        ctx.beginPath();
+        ctx.ellipse(0, mountY, 15 * s, 7 * s, 0, 0, Math.PI * 2);
+      });
+      // Horse neck & head
+      drawRoundedLimb(ctx, 13 * s, mountY - 2 * s, 21 * s, mountY - 12 * s, 5.5 * s, mountColor, outline);
+    }
+    ctx.translate(0, -14 * s);
+  }
+
+  // 3. Back Cloak / Backpack / Pos2 Dorsal Mutation (behind torso)
+  const hipY = -18 * s;
+  const shoulderY = -36 * s;
+  const headY = -47 * s;
+
+  // Worker resource backpack / crate
+  if (unitClass === 'worker') {
+    const packColor =
+      age === 1 ? '#87633F' : age === 2 ? '#B57444' : age === 3 ? '#6D4C30' : age === 4 ? '#525B6B' : '#2E3B4E';
+    ctx.save();
+    ctx.fillStyle = packColor;
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = Math.max(1.2, 1.6 * s);
+    ctx.beginPath();
+    ctx.roundRect(-15 * s, shoulderY - 1 * s, 11 * s, 17 * s, 3 * s);
+    ctx.fill();
+    ctx.stroke();
+    // Resource/energy detail on top of pack
+    ctx.fillStyle = age >= 5 ? st.glow : age === 4 ? '#D97706' : '#A3B18A';
+    ctx.beginPath();
+    ctx.roundRect(-13.5 * s, shoulderY - 4.5 * s, 8 * s, 5 * s, 2 * s);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  } else if (unitClass === 'vanguard' || unitClass === 'apex' || unitClass === 'flanker') {
+    // Flowing DNA-patterned war cloak / cape
+    ctx.save();
+    const capeSway = stride * 3.5 * s + swing * 4 * s;
+    const capePath = () => {
+      ctx.beginPath();
+      ctx.moveTo(-6 * s, shoulderY + 1 * s);
+      ctx.lineTo(-16 * s - capeSway * 0.5, hipY + 10 * s);
+      ctx.lineTo(-4 * s - capeSway * 0.25, hipY + 13 * s);
+      ctx.lineTo(3 * s, shoulderY + 5 * s);
+      ctx.closePath();
+    };
+    ctx.fillStyle = mixColors(st.team, st.cloth, 0.45);
+    capePath();
+    ctx.fill();
+    overlayPatternPath(ctx, dnaPattern, 0.58, capePath, 0.55);
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = Math.max(1.1, 1.5 * s);
+    capePath();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Pos2 Dorsal DNA Mutation at Age 4 (50%) and Age 5 (100%)
+  if (st.latentStrength > 0) {
+    ctx.save();
+    const mScale = 0.65 + 0.45 * st.latentStrength;
+    if (st.domBase === 'A' || st.latentBase === 'A') {
+      // Floating Aether halo ring behind shoulders
+      ctx.strokeStyle = withAlpha(st.glow, 0.85 * st.latentStrength);
+      ctx.lineWidth = Math.max(1.4, 2.2 * s * mScale);
+      ctx.beginPath();
+      ctx.ellipse(-2 * s, shoulderY - 6 * s, 14 * s * mScale, 6 * s * mScale, -0.25, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (st.domBase === 'V' || st.latentBase === 'V') {
+      // Bio-organic dorsal spines / living fronds
+      ctx.fillStyle = mixColors(st.accent, '#4ADE80', 0.4);
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = Math.max(1, 1.4 * s);
+      for (let i = 0; i < 3; i++) {
+        ctx.beginPath();
+        ctx.moveTo(-7 * s, shoulderY + i * 5 * s);
+        ctx.quadraticCurveTo(-18 * s * mScale, shoulderY - 6 * s + i * 3 * s, -14 * s * mScale, shoulderY - 12 * s + i * 5 * s);
+        ctx.lineTo(-4 * s, shoulderY + 3 * s + i * 5 * s);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+    } else if (st.domBase === 'X' || st.domBase === 'K') {
+      // Jagged obsidian / kinetic dorsal fins
+      ctx.fillStyle = st.accent;
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = Math.max(1, 1.4 * s);
+      ctx.beginPath();
+      ctx.moveTo(-6 * s, shoulderY + 2 * s);
+      ctx.lineTo(-19 * s * mScale, shoulderY - 13 * s * mScale);
+      ctx.lineTo(-10 * s, shoulderY + 7 * s);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else {
+      // Ferro / Structura / Oikos / Nox: composite stabilizer pylons / shoulder pods
+      ctx.fillStyle = st.metal;
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = Math.max(1.1, 1.5 * s);
+      ctx.beginPath();
+      ctx.roundRect(-13 * s, shoulderY - 11 * s * mScale, 6 * s, 12 * s * mScale, 2 * s);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = st.glow;
+      ctx.fillRect(-11.5 * s, shoulderY - 9 * s * mScale, 3 * s, 4 * s);
+    }
+    ctx.restore();
+  }
+
+  // 4. Legs (articulated 2.5D bipedal stride with era boots/greaves)
+  const legColor =
+    age === 1
+      ? '#6D523A'
+      : age === 2
+      ? '#7C5A3B'
+      : age === 3
+      ? '#485261'
+      : age === 4
+      ? '#374151'
+      : mixColors('#334155', st.cloth, 0.3);
+  const bootColor = age >= 3 ? shadeColor(st.metal, -0.25) : '#4A3321';
+  const legSpread = stride * 6.5 * s;
+
+  // Back leg
+  drawRoundedLimb(ctx, -4 * s, hipY, -5 * s - legSpread, -2 * s, 5.4 * s, shadeColor(legColor, -0.22), outline);
+  drawRoundedLimb(ctx, -5 * s - legSpread, -6 * s, -3.5 * s - legSpread, -1.5 * s, 5.8 * s, bootColor, outline);
+
+  // Front leg
+  drawRoundedLimb(ctx, 4 * s, hipY, 5 * s + legSpread, -1.5 * s, 5.6 * s, legColor, outline);
+  drawRoundedLimb(ctx, 5 * s + legSpread, -6 * s, 7.5 * s + legSpread, -1 * s, 6 * s, bootColor, outline);
+
+  // 5. Back Arm
+  const backArmSwing = -stride * 4 * s - swing * 4 * s;
+  drawRoundedLimb(
+    ctx,
+    -8 * s,
+    shoulderY + 3 * s,
+    -13 * s + backArmSwing * 0.4,
+    hipY + 1 * s + backArmSwing * 0.4,
+    4.6 * s,
+    shadeColor(st.cloth, -0.25),
+    outline
+  );
+
+  // 6. Torso / DNA-Textured Tunic or Armor Breastplate
+  const torsoW = unitClass === 'apex' ? 14.5 * s : unitClass === 'vanguard' ? 11.8 * s : 10 * s;
+  const torsoH = 21 * s;
+
+  const drawTorsoPath = () => {
+    ctx.beginPath();
+    ctx.moveTo(-torsoW, shoulderY);
+    ctx.lineTo(torsoW, shoulderY);
+    ctx.lineTo(torsoW * 0.82, hipY + 3 * s);
+    ctx.lineTo(-torsoW * 0.82, hipY + 3 * s);
+    ctx.closePath();
+  };
+
+  ctx.save();
+  // Base tunic/armor shading gradient (NW sun lit)
+  const torsoGrad = ctx.createLinearGradient(-torsoW, shoulderY, torsoW, hipY);
+  torsoGrad.addColorStop(0, shadeColor(st.cloth, 0.24));
+  torsoGrad.addColorStop(0.55, st.cloth);
+  torsoGrad.addColorStop(1, shadeColor(st.cloth, -0.34));
+  ctx.fillStyle = torsoGrad;
+  drawTorsoPath();
+  ctx.fill();
+
+  // DNA Micro-Texture overlay directly on tunic/armor!
+  overlayPatternPath(
+    ctx,
+    age >= 3 && unitClass !== 'worker' ? armorPattern : dnaPattern,
+    age === 1 ? 0.62 : 0.78,
+    drawTorsoPath,
+    0.58
+  );
+
+  // Era armor/clothing detailing over torso
+  if (age === 1) {
+    // Stone Age diagonal hide strap & fur hem
+    ctx.strokeStyle = '#B8956A';
+    ctx.lineWidth = Math.max(2, 3.2 * s);
+    ctx.beginPath();
+    ctx.moveTo(-torsoW * 0.85, shoulderY + 2 * s);
+    ctx.lineTo(torsoW * 0.72, hipY);
+    ctx.stroke();
+  } else if (age === 2) {
+    // Bronze Age pectoral / belt plate
+    ctx.fillStyle = '#D49A52';
+    ctx.fillRect(-torsoW * 0.65, shoulderY + 3 * s, torsoW * 1.3, 4.5 * s);
+  } else if (age === 3) {
+    // Medieval steel breastplate trim / guild tabard line
+    ctx.strokeStyle = st.metal;
+    ctx.lineWidth = Math.max(1.5, 2.2 * s);
+    ctx.beginPath();
+    ctx.moveTo(0, shoulderY + 1 * s);
+    ctx.lineTo(0, hipY + 2 * s);
+    ctx.stroke();
+  } else if (age === 4) {
+    // Industrial riveted leather/brass harness
+    ctx.strokeStyle = '#D99B4E';
+    ctx.lineWidth = Math.max(1.4, 2 * s);
+    ctx.beginPath();
+    ctx.moveTo(-torsoW * 0.75, shoulderY + 2 * s);
+    ctx.lineTo(torsoW * 0.75, hipY);
+    ctx.moveTo(torsoW * 0.75, shoulderY + 2 * s);
+    ctx.lineTo(-torsoW * 0.75, hipY);
+    ctx.stroke();
+  } else {
+    // Modern composite chest core & glowing DNA trim
+    ctx.fillStyle = st.glow;
+    ctx.beginPath();
+    ctx.arc(1.5 * s, shoulderY + 8 * s, 3.2 * s, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Team belt / sash
   ctx.fillStyle = teamColor;
-  ctx.strokeStyle = '#090C12';
-  ctx.lineWidth = 0.85;
+  ctx.fillRect(-torsoW * 0.84, hipY - 2 * s, torsoW * 1.68, 4 * s);
+
+  // Crisp torso outline
+  ctx.strokeStyle = outline;
+  ctx.lineWidth = Math.max(1.3, 1.8 * s);
+  drawTorsoPath();
+  ctx.stroke();
+  ctx.restore();
+
+  // Pauldrons / Shoulder Pads (evolve with Era + Unit Class)
+  if (unitClass !== 'worker' || age >= 4) {
+    const padR = (unitClass === 'apex' ? 6.8 : unitClass === 'vanguard' ? 5.2 : 4.1) * s;
+    const padColor = age === 1 ? '#8C6A45' : age === 2 ? '#C88D48' : st.metal;
+    for (const px of [-torsoW + 1 * s, torsoW - 1 * s]) {
+      ctx.save();
+      ctx.fillStyle = padColor;
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = Math.max(1.1, 1.5 * s);
+      ctx.beginPath();
+      ctx.ellipse(px, shoulderY + 2 * s, padR, padR * 0.72, 0, 0, Math.PI * 2);
+      ctx.fill();
+      overlayPatternPath(ctx, armorPattern, 0.55, () => {
+        ctx.beginPath();
+        ctx.ellipse(px, shoulderY + 2 * s, padR, padR * 0.72, 0, 0, Math.PI * 2);
+      });
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // 7. Head + Expressive Era/DNA Headgear
+  const headR = (unitClass === 'apex' ? 8.2 : 7.4) * s;
+  ctx.save();
+  // Head sphere
+  const headGrad = ctx.createRadialGradient(-2 * s, headY - 2 * s, 1 * s, 0, headY, headR);
+  headGrad.addColorStop(0, shadeColor(st.skin, 0.16));
+  headGrad.addColorStop(1, shadeColor(st.skin, -0.22));
+  ctx.fillStyle = headGrad;
+  ctx.strokeStyle = outline;
+  ctx.lineWidth = Math.max(1.3, 1.7 * s);
   ctx.beginPath();
-  ctx.arc(crestPos.x, crestPos.y, (unitClass === 'apex' ? 2.8 : 2.1) * s, 0, Math.PI * 2);
+  ctx.arc(0, headY, headR, 0, Math.PI * 2);
   ctx.fill();
   ctx.stroke();
+
+  // Face eyes (unless facing strictly away or full visor)
+  if (!facingBack && !(age === 5 && unitClass !== 'worker')) {
+    ctx.fillStyle = '#111827';
+    ctx.beginPath();
+    ctx.arc(2.8 * s, headY - 0.5 * s, 1.15 * s, 0, Math.PI * 2);
+    ctx.arc(5.5 * s, headY - 0.7 * s, 1.05 * s, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Era + DNA Headgear!
+  if (age === 1) {
+    // Steentijd: fur hood / leather headband + DNA tribal feather or bone horn
+    ctx.fillStyle = mixColors('#7C5A3A', st.cloth, 0.4);
+    ctx.beginPath();
+    ctx.arc(0, headY - 1.5 * s, headR * 1.06, Math.PI * 0.95, Math.PI * 2.08);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    // Bone/feather crest
+    ctx.strokeStyle = st.accent;
+    ctx.lineWidth = Math.max(1.5, 2.2 * s);
+    ctx.beginPath();
+    ctx.moveTo(-2 * s, headY - headR);
+    ctx.quadraticCurveTo(-8 * s, headY - headR - 7 * s, -11 * s, headY - headR - 2 * s);
+    ctx.stroke();
+  } else if (age === 2) {
+    // Bronstijd: bronze crested helmet or artisan bronze circlet
+    ctx.fillStyle = '#D49A52';
+    ctx.beginPath();
+    ctx.arc(0, headY - 1 * s, headR * 1.1, Math.PI * 0.88, Math.PI * 2.12);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    if (unitClass !== 'worker') {
+      // Horsehair crest in team/accent color
+      ctx.fillStyle = teamColor;
+      ctx.beginPath();
+      ctx.ellipse(-1 * s, headY - headR - 2.5 * s, 7 * s, 3.2 * s, -0.25, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+  } else if (age === 3) {
+    // Middeleeuwen: guild beret/hood for worker, steel sallet/knight helm for soldiers
+    ctx.fillStyle = unitClass === 'worker' ? st.cloth : st.metal;
+    ctx.beginPath();
+    ctx.arc(0, headY - 1.5 * s, headR * 1.14, Math.PI * 0.82, Math.PI * 2.18);
+    ctx.lineTo(headR * 1.15, headY + 1 * s);
+    ctx.lineTo(-headR * 1.25, headY + 2 * s);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    if (unitClass === 'vanguard' || unitClass === 'apex') {
+      ctx.fillStyle = st.accent;
+      ctx.beginPath();
+      ctx.moveTo(-2 * s, headY - headR - 1 * s);
+      ctx.lineTo(3 * s, headY - headR - 8 * s);
+      ctx.lineTo(7 * s, headY - headR - 2 * s);
+      ctx.closePath();
+      ctx.fill();
+    }
+  } else if (age === 4) {
+    // Industrieel: flat cap & brass goggles (worker) or riveted steel helmet (military)
+    ctx.fillStyle = unitClass === 'worker' ? '#475569' : '#64748B';
+    ctx.beginPath();
+    ctx.ellipse(0, headY - headR * 0.55, headR * 1.25, headR * 0.58, -0.08, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    // Brass goggles on forehead/eyes
+    ctx.fillStyle = '#F59E0B';
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = Math.max(0.9, 1.2 * s);
+    ctx.beginPath();
+    ctx.arc(2.5 * s, headY - 2.2 * s, 2.3 * s, 0, Math.PI * 2);
+    ctx.arc(6 * s, headY - 2.2 * s, 2 * s, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  } else {
+    // Modern / Biogenetisch: composite sleek helmet + glowing DNA visor
+    ctx.fillStyle = mixColors(st.metal, st.cloth, 0.38);
+    ctx.beginPath();
+    ctx.arc(0, headY - 0.5 * s, headR * 1.12, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    // Glowing tactical visor
+    ctx.fillStyle = st.glow;
+    ctx.beginPath();
+    ctx.roundRect(0.5 * s, headY - 3 * s, headR * 1.02, 4.4 * s, 2 * s);
+    ctx.fill();
+    ctx.strokeStyle = withAlpha('#FFFFFF', 0.75);
+    ctx.lineWidth = Math.max(0.8, 1 * s);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // 8. Front Arm + Era-Evolving Tools & Weapons!
+  const armAngle = swing ? -0.95 : stride * 0.25;
+  const shoulderX = 8 * s;
+  const handX = shoulderX + Math.cos(0.45 + armAngle) * 11 * s;
+  const handY = shoulderY + 4 * s + Math.sin(0.45 + armAngle) * 11 * s;
+
+  drawRoundedLimb(ctx, shoulderX, shoulderY + 3 * s, handX, handY, 4.8 * s, st.cloth, outline);
+
+  ctx.save();
+  ctx.translate(handX, handY);
+  ctx.rotate(swing ? -0.65 : stride * 0.12);
+
+  if (unitClass === 'worker') {
+    // Era-evolving worker tool!
+    if (age === 1) {
+      // Stone Age flint axe lashed to timber haft
+      drawRoundedLimb(ctx, 0, 5 * s, 4 * s, -15 * s, 2.8 * s, st.wood, outline);
+      ctx.fillStyle = '#A8A29E';
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = Math.max(1.1, 1.5 * s);
+      ctx.beginPath();
+      ctx.moveTo(2 * s, -12 * s);
+      ctx.lineTo(12 * s, -16 * s);
+      ctx.lineTo(13 * s, -7 * s);
+      ctx.lineTo(3 * s, -8 * s);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (age === 2) {
+      // Bronze Age pickaxe
+      drawRoundedLimb(ctx, 0, 5 * s, 3 * s, -15 * s, 2.6 * s, st.wood, outline);
+      ctx.fillStyle = '#D99B4E';
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = Math.max(1.1, 1.5 * s);
+      ctx.beginPath();
+      ctx.moveTo(-6 * s, -12 * s);
+      ctx.quadraticCurveTo(3 * s, -17 * s, 13 * s, -11 * s);
+      ctx.lineTo(10 * s, -8 * s);
+      ctx.quadraticCurveTo(3 * s, -12 * s, -4 * s, -9 * s);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (age === 3) {
+      // Medieval guild mason hammer
+      drawRoundedLimb(ctx, 0, 5 * s, 2 * s, -16 * s, 2.6 * s, st.wood, outline);
+      ctx.fillStyle = '#94A3B8';
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = Math.max(1.1, 1.5 * s);
+      ctx.beginPath();
+      ctx.roundRect(-4 * s, -18 * s, 13 * s, 6.5 * s, 1.5 * s);
+      ctx.fill();
+      ctx.stroke();
+    } else if (age === 4) {
+      // Industrial brass steam-wrench
+      drawRoundedLimb(ctx, 0, 5 * s, 4 * s, -15 * s, 3.2 * s, '#9CA3AF', outline);
+      ctx.fillStyle = '#E5B869';
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = Math.max(1.1, 1.5 * s);
+      ctx.beginPath();
+      ctx.arc(5 * s, -15 * s, 5.5 * s, 0.4, Math.PI * 1.9);
+      ctx.lineTo(5 * s, -15 * s);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else {
+      // Modern composite laser-extractor
+      ctx.fillStyle = '#334155';
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = Math.max(1.1, 1.5 * s);
+      ctx.beginPath();
+      ctx.roundRect(-2 * s, -6 * s, 15 * s, 6.5 * s, 2 * s);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = st.glow;
+      ctx.fillRect(10 * s, -4.5 * s, 5 * s, 3.5 * s);
+      ctx.strokeStyle = withAlpha(st.glow, 0.8);
+      ctx.lineWidth = Math.max(1.2, 1.8 * s);
+      ctx.beginPath();
+      ctx.moveTo(15 * s, -2.7 * s);
+      ctx.lineTo(22 * s, -2.7 * s);
+      ctx.stroke();
+    }
+  } else if (unitClass === 'vanguard' || unitClass === 'apex') {
+    // Heavy melee weapon (evolves Stone spear -> Bronze blade -> Iron halberd -> Steam mace -> Plasma glaive)
+    const len = unitClass === 'apex' ? 30 * s : 24 * s;
+    drawRoundedLimb(ctx, -2 * s, 6 * s, 5 * s, -len, 2.8 * s, age >= 4 ? st.metal : st.wood, outline);
+    ctx.fillStyle = age === 1 ? '#C7C1B5' : age === 2 ? '#D99B4E' : age <= 4 ? '#CBD5E1' : st.glow;
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = Math.max(1.1, 1.5 * s);
+    ctx.beginPath();
+    ctx.moveTo(3 * s, -len + 4 * s);
+    ctx.lineTo(9 * s, -len - 8 * s);
+    ctx.lineTo(12 * s, -len + 3 * s);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  } else if (unitClass === 'ranged') {
+    // Ranged weapon (T1-T2 bow -> T3 crossbow -> T4 industrial rifle -> T5 DNA rail-lance)
+    if (age <= 2) {
+      ctx.strokeStyle = age === 1 ? '#8C6239' : '#C88D48';
+      ctx.lineWidth = Math.max(2, 2.8 * s);
+      ctx.beginPath();
+      ctx.arc(3 * s, -5 * s, 12 * s, -Math.PI * 0.45, Math.PI * 0.45);
+      ctx.stroke();
+      ctx.strokeStyle = '#E5E7EB';
+      ctx.lineWidth = Math.max(0.8, 1.1 * s);
+      ctx.beginPath();
+      ctx.moveTo(5 * s, -16 * s);
+      ctx.lineTo(5 * s, 6 * s);
+      ctx.stroke();
+    } else if (age === 3) {
+      drawRoundedLimb(ctx, -3 * s, -2 * s, 14 * s, -4 * s, 3 * s, st.wood, outline);
+      drawRoundedLimb(ctx, 8 * s, -12 * s, 10 * s, 4 * s, 2.4 * s, st.metal, outline);
+    } else {
+      drawRoundedLimb(ctx, -4 * s, -1 * s, 18 * s, -5 * s, 3.6 * s, age === 4 ? '#525B6B' : st.metal, outline);
+      if (age === 5) {
+        ctx.strokeStyle = st.glow;
+        ctx.lineWidth = Math.max(1.3, 2 * s);
+        ctx.beginPath();
+        ctx.moveTo(4 * s, -3 * s);
+        ctx.lineTo(19 * s, -6 * s);
+        ctx.stroke();
+      }
+    }
+  } else {
+    // Flanker: lance / blade
+    drawRoundedLimb(ctx, -4 * s, 2 * s, 20 * s, -12 * s, 2.6 * s, age >= 4 ? st.metal : st.wood, outline);
+    ctx.fillStyle = age === 5 ? st.glow : st.accent;
+    ctx.beginPath();
+    ctx.moveTo(16 * s, -10 * s);
+    ctx.lineTo(24 * s, -15 * s);
+    ctx.lineTo(19 * s, -6 * s);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+
+  // 9. Vanguard / Apex Front Shield with DNA Texture & Sigil
+  if (unitClass === 'vanguard' || unitClass === 'apex') {
+    const shX = -11 * s;
+    const shY = shoulderY + 12 * s;
+    const shW = (unitClass === 'apex' ? 10.5 : 8.5) * s;
+    const shH = (unitClass === 'apex' ? 15.5 : 12.5) * s;
+    const shieldPath = () => {
+      ctx.beginPath();
+      if (age === 1) {
+        ctx.ellipse(shX, shY, shW, shH * 0.82, 0, 0, Math.PI * 2);
+      } else {
+        ctx.moveTo(shX - shW, shY - shH * 0.72);
+        ctx.lineTo(shX + shW, shY - shH * 0.72);
+        ctx.lineTo(shX + shW * 0.82, shY + shH * 0.35);
+        ctx.lineTo(shX, shY + shH);
+        ctx.lineTo(shX - shW * 0.82, shY + shH * 0.35);
+        ctx.closePath();
+      }
+    };
+    ctx.save();
+    ctx.fillStyle = age === 1 ? '#8C6239' : age === 2 ? '#C88D48' : st.cloth;
+    shieldPath();
+    ctx.fill();
+    overlayPatternPath(ctx, dnaPattern, 0.78, shieldPath, 0.55);
+    ctx.strokeStyle = age === 5 ? st.glow : age >= 3 ? st.metal : outline;
+    ctx.lineWidth = Math.max(1.5, 2.2 * s);
+    shieldPath();
+    ctx.stroke();
+    drawDnaSigil(ctx, st.domBase, shX, shY - 1 * s, 4.2 * s, age === 5 ? '#FFFFFF' : st.accent);
+    ctx.restore();
+  }
+
   ctx.restore();
 }
 
-/** Draws Age III (50%) & Age IV (100%) physical 2.5D Pos2 architectural mutations on buildings */
-function drawBuildingPos2Ornaments(
+// ---------------------------------------------------------------------------
+// 4. 5-ERA EVOLVING 2.5D BUILDING RENDERER (Exported for sprites + showcase!)
+// ---------------------------------------------------------------------------
+
+function overlayTexturedIsoBox(
   ctx: Ctx2D,
+  poly: Vec2[],
   cx: number,
   cy: number,
-  u: number,
-  radius: number,
-  zRoof: number,
-  zPeak: number,
-  age: AgeTier,
-  bases: readonly CoreBase[],
-  mat: MaterialBundle
+  z0: number,
+  z1: number,
+  pattern: CanvasPattern | null,
+  alpha: number,
+  yaw = 0
 ): void {
-  if (age < 3 || bases.length === 0) return;
-  const isApex = age === 4;
-  const amp = isApex ? 1.22 : 0.94;
-  const yaw = Math.PI / 4; // Classic front-right isometric architectural alignment
+  if (!pattern) return;
+  const topPts = poly.map((p) => projectIso(p.x, p.y, z1, yaw, cx, cy));
+  const botPts = poly.map((p) => projectIso(p.x, p.y, z0, yaw, cx, cy));
 
-  for (const base of bases) {
-    if (base === 'F') {
-      // Riveted bastion corner buttresses & sloped parapet blocks
-      for (const [bx, by] of [
-        [-radius * 0.72, -radius * 0.72],
-        [radius * 0.72, -radius * 0.72],
-        [-radius * 0.72, radius * 0.72],
-        [radius * 0.72, radius * 0.72],
-      ]) {
-        const block = makeRectPoly(7.2 * u * amp, 7.2 * u * amp, bx, by, 1.2 * u);
-        drawExtrudedPolygon(ctx, block, zRoof - 4.0 * u, zRoof + 5.8 * u * amp, yaw, mat.metal, cx, cy, {
-          topScale: 0.78,
-          outlineWidth: 0.85,
-        });
-      }
-    } else if (base === 'V') {
-      // Bioluminescent organic arches & glowing spore lanterns
-      for (let i = 0; i < 4; i++) {
-        const a = (i * Math.PI) / 2 + Math.PI / 4;
-        const ox = Math.cos(a) * radius * 0.74;
-        const oy = Math.sin(a) * radius * 0.74;
-        drawIsoStrut(
-          ctx,
-          { x: ox, y: oy, z: zRoof - 2 * u },
-          { x: ox * 0.42, y: oy * 0.42, z: zRoof + 7.5 * u * amp },
-          2.1 * u,
-          yaw,
-          '#10B981',
-          cx,
-          cy,
-          '#A7F3D0'
-        );
-        const pod = projectIso(ox * 0.42, oy * 0.42, zRoof + 8.0 * u * amp, yaw, cx, cy);
-        ctx.fillStyle = '#6EE7B7';
+  // Overlay texture on top face
+  overlayPatternPath(ctx, pattern, alpha * 0.85, () => {
+    ctx.beginPath();
+    topPts.forEach((pt, i) => (i === 0 ? ctx.moveTo(pt.x, pt.y) : ctx.lineTo(pt.x, pt.y)));
+    ctx.closePath();
+  });
+
+  // Overlay texture on front-facing side walls
+  for (let i = 0; i < poly.length; i++) {
+    const j = (i + 1) % poly.length;
+    const p1 = topPts[i];
+    const p2 = topPts[j];
+    const b2 = botPts[j];
+    const b1 = botPts[i];
+    // Only texture faces that are visible toward the viewer (positive winding / south facing)
+    const cross = (p2.x - p1.x) * (b1.y - p1.y) - (p2.y - p1.y) * (b1.x - p1.x);
+    if (cross > 0) {
+      overlayPatternPath(ctx, pattern, alpha * 0.72, () => {
         ctx.beginPath();
-        ctx.arc(pod.x, pod.y, (isApex ? 2.7 : 2.1) * u, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    } else if (base === 'A') {
-      // Levitating luminous Aether energy halo orbiting above the central spire
-      const haloZ = zPeak + (isApex ? 6.5 : 4.2) * u;
-      drawIsoRing(ctx, 0, 0, radius * 0.62 * amp, haloZ, yaw, mat.glow, (isApex ? 2.2 : 1.6) * u, cx, cy, 0.5);
-      if (isApex) {
-        drawIsoRing(ctx, 0, 0, radius * 0.36, haloZ + 3.8 * u, yaw, '#FFFFFF', 1.2 * u, cx, cy, 0.5);
-      }
-    } else if (base === 'K') {
-      // Aerodynamic swept kinetic stabilizer vanes radiating from upper facade
-      for (const a of [0, Math.PI / 2, Math.PI, (3 * Math.PI) / 2]) {
-        const c = Math.cos(a);
-        const s = Math.sin(a);
-        const wing: Vec2[] = [
-          { x: c * radius * 0.45 - s * 2.2 * u, y: s * radius * 0.45 + c * 2.2 * u },
-          { x: c * radius * 1.08 * amp, y: s * radius * 1.08 * amp },
-          { x: c * radius * 0.45 + s * 2.2 * u, y: s * radius * 0.45 - c * 2.2 * u },
-        ];
-        drawExtrudedPolygon(ctx, wing, zRoof - 1.5 * u, zRoof + 4.5 * u * amp, yaw, mat.accent, cx, cy, {
-          outlineWidth: 0.8,
-        });
-      }
-    } else if (base === 'S') {
-      // Gilded symmetrical golden spire finials on corners
-      for (let i = 0; i < 4; i++) {
-        const a = (i * Math.PI) / 2;
-        const sx = Math.cos(a) * radius * 0.68;
-        const sy = Math.sin(a) * radius * 0.68;
-        const spireBase = makeRegularPoly(3.2 * u * amp, 4, sx, sy);
-        drawIsoSpire(ctx, spireBase, zRoof - 1.0 * u, sx, sy, zRoof + 11.5 * u * amp, yaw, mat.gold, cx, cy);
-      }
-    } else if (base === 'X') {
-      // Asymmetric jagged obsidian spikes bursting from roof edges
-      const spikeDefs = [
-        { x: -radius * 0.64, y: -radius * 0.35, ax: -radius * 0.98, ay: -radius * 0.55, h: 12.5 * u * amp },
-        { x: radius * 0.58, y: -radius * 0.52, ax: radius * 0.92, ay: -radius * 0.85, h: 10.5 * u * amp },
-        { x: radius * 0.25, y: radius * 0.65, ax: radius * 0.45, ay: radius * 1.02, h: 11.0 * u * amp },
-      ];
-      for (const sp of spikeDefs) {
-        const basePoly = makeRegularPoly(3.4 * u, 3, sp.x, sp.y);
-        drawIsoSpire(ctx, basePoly, zRoof - 2.0 * u, sp.ax, sp.ay, zRoof + sp.h, yaw, mat.obsidian, cx, cy);
-      }
-    } else if (base === 'O') {
-      // Twin pressurized brass harvest silos + overhead crane jib
-      for (const side of [-1, 1] as const) {
-        drawIsoCylinder(
-          ctx,
-          side * radius * 0.64,
-          -radius * 0.25,
-          4.2 * u * amp,
-          zRoof - 3.0 * u,
-          zRoof + 8.5 * u * amp,
-          yaw,
-          mat.gold,
-          cx,
-          cy,
-          { outlineWidth: 0.85 }
-        );
-        drawIsoRing(
-          ctx,
-          side * radius * 0.64,
-          -radius * 0.25,
-          4.3 * u * amp,
-          zRoof + 4.5 * u * amp,
-          yaw,
-          '#34D399',
-          1.3 * u,
-          cx,
-          cy,
-          0.4
-        );
-      }
-    } else if (base === 'N') {
-      // Stealth sensor baffle crown + glowing optical array dishes
-      const dishBase = makeRegularPoly(radius * 0.42 * amp, 6, 0, 0);
-      drawExtrudedPolygon(ctx, dishBase, zPeak - 1.5 * u, zPeak + 2.8 * u * amp, yaw, mat.obsidian, cx, cy, {
-        topScale: 0.7,
-        outlineWidth: 0.85,
+        ctx.moveTo(p1.x, p1.y);
+        ctx.lineTo(p2.x, p2.y);
+        ctx.lineTo(b2.x, b2.y);
+        ctx.lineTo(b1.x, b1.y);
+        ctx.closePath();
       });
-      for (const [ox, oy] of [
-        [-4.5 * u, 3.2 * u],
-        [4.5 * u, 3.2 * u],
-        [0, 5.2 * u],
-      ]) {
-        const p = projectIso(ox, oy, zPeak + 1.8 * u * amp, yaw, cx, cy);
-        ctx.fillStyle = '#38BDF8';
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, (isApex ? 1.8 : 1.35) * u, 0, Math.PI * 2);
-        ctx.fill();
-      }
     }
   }
 }
 
-/** Draws glowing Age IV architectural energy veins across a building roof/terrace */
-function drawBuildingAgeIVVeins(
+function drawFlagBanner(
   ctx: Ctx2D,
-  cx: number,
-  cy: number,
-  u: number,
-  radius: number,
-  zLevel: number,
-  yaw: number,
-  glowColor: string
-): void {
-  const center = projectIso(0, 0, zLevel + 0.6 * u, yaw, cx, cy);
-  ctx.save();
-  ctx.strokeStyle = withAlpha(glowColor, 0.88);
-  ctx.lineWidth = 1.6 * u;
-  for (let i = 0; i < 4; i++) {
-    const a = (i * Math.PI) / 2 + Math.PI / 4;
-    const end = projectIso(Math.cos(a) * radius * 0.78, Math.sin(a) * radius * 0.78, zLevel + 0.3 * u, yaw, cx, cy);
-    ctx.beginPath();
-    ctx.moveTo(center.x, center.y);
-    ctx.lineTo(end.x, end.y);
-    ctx.stroke();
-  }
-  ctx.restore();
-}
-
-/** Draws a small architectural team-color war banner mounted on a building parapet */
-function drawBuildingBanner(
-  ctx: Ctx2D,
-  cx: number,
-  cy: number,
-  u: number,
-  lx: number,
-  ly: number,
-  zBase: number,
+  x: number,
+  y: number,
   height: number,
-  yaw: number,
-  teamColor: string
+  teamColor: string,
+  accent: string,
+  base: CoreBase,
+  u: number
 ): void {
-  drawIsoStrut(
-    ctx,
-    { x: lx, y: ly, z: zBase },
-    { x: lx, y: ly, z: zBase + height },
-    1.35 * u,
-    yaw,
-    '#64748B',
-    cx,
-    cy
-  );
-  const pTop = projectIso(lx, ly, zBase + height, yaw, cx, cy);
-  const pBot = projectIso(lx, ly, zBase + height - 5.8 * u, yaw, cx, cy);
-  const pTip = projectIso(lx + 4.8 * u, ly + 2.4 * u, zBase + height - 2.9 * u, yaw, cx, cy);
-
   ctx.save();
-  ctx.fillStyle = teamColor;
-  ctx.strokeStyle = '#0B0F17';
-  ctx.lineWidth = 0.75;
+  ctx.strokeStyle = '#D1D5DB';
+  ctx.lineWidth = Math.max(1.2, 1.6 * u);
   ctx.beginPath();
-  ctx.moveTo(pTop.x, pTop.y);
-  ctx.lineTo(pTip.x, pTip.y);
-  ctx.lineTo(pBot.x, pBot.y);
+  ctx.moveTo(x, y);
+  ctx.lineTo(x, y - height);
+  ctx.stroke();
+
+  ctx.fillStyle = teamColor;
+  ctx.strokeStyle = '#090D14';
+  ctx.lineWidth = Math.max(0.9, 1.2 * u);
+  ctx.beginPath();
+  ctx.moveTo(x, y - height);
+  ctx.lineTo(x + 14 * u, y - height + 3 * u);
+  ctx.lineTo(x + 11 * u, y - height + 8 * u);
+  ctx.lineTo(x, y - height + 9 * u);
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
+  drawDnaSigil(ctx, base, x + 5.5 * u, y - height + 4.5 * u, 2.6 * u, accent);
   ctx.restore();
 }
 
-/** Master 2.5D architectural renderer for all 5 buildings across Ages I..IV */
-function drawBuilding25D(
+export function drawBuilding25D(
   ctx: Ctx2D,
   size: number,
   buildingClass: BuildingClass,
   profile: FactionProfile,
   teamColor: string,
-  age: AgeTier
+  age: AgeTier = 1
 ): void {
-  const morph = profile.morphology;
-  const mat = buildMaterials(morph, teamColor, age);
-  const pos2Bases = getAwakenedPos2Bases(profile, age);
+  const st = resolveEraStyle(profile, teamColor, age);
+  const cx = size * 0.5;
+  const cy = size * 0.69;
   const u = size / 112;
-  const cx = size * 0.47;
-  const cy = size * 0.65;
-  const yaw = Math.PI / 4; // Classic 3/4 isometric orientation
 
-  const ageH = age === 1 ? 0.78 : age === 2 ? 0.96 : age === 3 ? 1.14 : 1.32;
-  const isGrand = buildingClass === 'nexus' || buildingClass === 'fort';
-  const baseR = (isGrand ? 31 : buildingClass === 'house' ? 22 : 26) * u;
-  const sides = morph.symmetryScore >= 0.5 ? 8 : 6;
-  const plinthPoly = makeDnaFootprint(baseR, sides, morph, 1.04, 1.04);
+  const stonePal = makePalette(st.stone);
+  const woodPal = makePalette(st.wood);
+  const roofPal = makePalette(st.roof, shadeColor(st.accent, 0.25));
+  const metalPal = makePalette(st.metal);
+  const teamPal = makePalette(teamColor);
 
-  // Estimate peak height for grounded NW->SE cast shadow
-  const estHeight =
-    (buildingClass === 'nexus' || buildingClass === 'tower' ? 32 : buildingClass === 'fort' ? 29 : 21) * u * ageH;
+  const wallPattern = getDnaPattern(
+    ctx,
+    st.domBase,
+    st.stone,
+    st.accent,
+    age,
+    Math.max(14, Math.round(18 * u))
+  );
+  const roofPattern = getDnaPattern(
+    ctx,
+    st.domBase,
+    st.roof,
+    st.accent,
+    age,
+    Math.max(14, Math.round(18 * u))
+  );
 
-  // 1. Fixed NW->SE Ground Cast Shadow (grows with architectural height across Ages I..IV)
-  drawGroundShadow(ctx, cx, cy, baseR * 1.12, baseR * 1.12, estHeight, {
-    opacity: 0.46,
-    yaw,
-    poly2D: plinthPoly,
-  });
+  // Ground shadow
+  const footprintR =
+    buildingClass === 'nexus'
+      ? 42 * u
+      : buildingClass === 'fort'
+      ? 39 * u
+      : buildingClass === 'barracks'
+      ? 35 * u
+      : buildingClass === 'house'
+      ? 28 * u
+      : 23 * u;
+  const shadowH = buildingClass === 'tower' ? 54 * u : buildingClass === 'nexus' ? 46 * u : 34 * u;
+  drawGroundShadow(ctx, cx, cy, footprintR, footprintR * 0.72, shadowH, { opacity: 0.44 });
 
-  // 2. Stepped Architectural Stone/Alloy Foundation Plinth with Team-Color Inlay Rim
-  const plinthH = (isGrand ? 6.0 : 4.6) * u;
-  drawExtrudedPolygon(ctx, plinthPoly, 0, plinthH, yaw, mat.sub, cx, cy, {
-    topScale: 0.94,
-    outlineWidth: 1.05,
-  });
-
-  // Grounded team allegiance inlay band inset around foundation top
-  const trimPoly = makeDnaFootprint(baseR * 0.9, sides, morph, 1.02, 1.02);
-  drawExtrudedPolygon(ctx, trimPoly, plinthH - 0.6 * u, plinthH + 1.3 * u, yaw, mat.team, cx, cy, {
-    outlineWidth: 0.75,
-    rimAlpha: 0.45,
-  });
-
-  const zFloor = plinthH + 1.1 * u;
-
-  if (buildingClass === 'nexus') {
-    // NEXUS: Grand tiered ziggurat command citadel + 4 docking spurs + central DNA heart spire
-    // 4 docking buttress spurs
-    for (let i = 0; i < 4; i++) {
-      const a = (i * Math.PI) / 2;
-      const sx = Math.cos(a) * baseR * 0.78;
-      const sy = Math.sin(a) * baseR * 0.78;
-      const spur = makeRectPoly(8.5 * u, 8.5 * u, sx, sy, 1.5 * u);
-      drawExtrudedPolygon(ctx, spur, zFloor - 1 * u, zFloor + 8.5 * u * ageH, yaw, mat.sub, cx, cy, {
-        topScale: 0.82,
-        outlineWidth: 0.9,
-      });
-      if (age >= 2 && (i === 0 || i === 1)) {
-        drawBuildingBanner(ctx, cx, cy, u, sx, sy, zFloor + 8.0 * u * ageH, 9.0 * u, yaw, teamColor);
-      }
-    }
-
-    // Tier 1 main keep
-    const tier1R = baseR * 0.68;
-    const tier1H = 12.0 * u * ageH;
-    const tier1Poly = makeDnaFootprint(tier1R, sides, morph);
-    drawExtrudedPolygon(ctx, tier1Poly, zFloor, zFloor + tier1H, yaw, mat.hull, cx, cy, {
-      topScale: 0.84,
-      outlineWidth: 1.0,
-    });
-
-    // Tier 2 upper command sanctum (Age II+)
-    let zRoof = zFloor + tier1H;
-    if (age >= 2) {
-      const tier2H = 7.6 * u * ageH;
-      const tier2Poly = makeRegularPoly(tier1R * 0.64, sides, 0, 0);
-      drawExtrudedPolygon(ctx, tier2Poly, zRoof, zRoof + tier2H, yaw, mat.accent, cx, cy, {
-        topScale: 0.82,
-        outlineWidth: 0.9,
-      });
-      zRoof += tier2H;
-    }
-
-    // Central luminous Aether/DNA heart spire
-    const spireH = (age === 1 ? 8.5 : age === 2 ? 10.5 : age === 3 ? 13.0 : 16.5) * u;
-    drawIsoCylinder(ctx, 0, 0, 6.2 * u, zRoof - 0.8 * u, zRoof + spireH * 0.55, yaw, mat.gold, cx, cy, {
-      topRadius: 4.4 * u,
-      outlineWidth: 0.85,
-    });
-    const crystalBase = makeRegularPoly(4.4 * u, 6, 0, 0);
-    drawIsoSpire(
-      ctx,
-      crystalBase,
-      zRoof + spireH * 0.5,
-      0,
-      0,
-      zRoof + spireH,
-      yaw,
-      { base: mat.glow, rim: '#FFFFFF' },
-      cx,
-      cy,
-      0.8
-    );
-
-    // Radiant core orb glow
-    const core = projectIso(0, 0, zRoof + spireH * 0.72, yaw, cx, cy);
+  // Era-specific ground foundation pad
+  const basePadR = footprintR * 0.94;
+  if (age === 1) {
+    // Packed earth + stone circle
     ctx.save();
-    const grad = ctx.createRadialGradient(core.x, core.y, 1, core.x, core.y, (age >= 4 ? 12.5 : 8.5) * u);
-    grad.addColorStop(0, '#FFFFFF');
-    grad.addColorStop(0.4, withAlpha(mat.glow, 0.85));
-    grad.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = grad;
+    ctx.fillStyle = withAlpha('#5A4632', 0.55);
     ctx.beginPath();
-    ctx.arc(core.x, core.y, (age >= 4 ? 12.5 : 8.5) * u, 0, Math.PI * 2);
+    ctx.ellipse(cx, cy, basePadR, basePadR * OBLIQUE_Y_SCALE, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
-
-    if (age === 4) {
-      drawBuildingAgeIVVeins(ctx, cx, cy, u, tier1R, zFloor + tier1H, yaw, mat.glow);
-    }
-    drawBuildingPos2Ornaments(ctx, cx, cy, u, baseR * 0.86, zFloor + tier1H, zRoof + spireH, age, pos2Bases, mat);
-  } else if (buildingClass === 'house') {
-    // HOUSE: Clustered modular 2.5D habitat pods/domes evolving into multi-story spire arcology
-    const pods: Array<{ x: number; y: number; r: number; h: number }> = [
-      { x: -7.5 * u, y: -5.5 * u, r: 7.4 * u, h: 10.5 * u * ageH },
-      { x: 7.2 * u, y: -4.2 * u, r: 6.8 * u, h: 9.2 * u * ageH },
-    ];
-    if (age >= 2) {
-      pods.push({ x: -1.0 * u, y: 7.4 * u, r: 7.8 * u, h: 11.4 * u * ageH });
-    }
-
-    // Painter's sort pods by rotated world Y
-    const sortedPods = pods
-      .map((p) => ({ ...p, ry: projectIso(p.x, p.y, 0, yaw, cx, cy).ry }))
-      .sort((a, b) => a.ry - b.ry);
-
-    let maxRoof = zFloor + 10 * u;
-    for (const p of sortedPods) {
-      drawIsoCylinder(ctx, p.x, p.y, p.r, zFloor, zFloor + p.h, yaw, mat.hull, cx, cy, {
-        topRadius: p.r * 0.88,
-        outlineWidth: 0.9,
-      });
-      // Pitched dome/cap roof
-      const capPoly = makeRegularPoly(p.r * 0.9, 6, p.x, p.y);
-      drawIsoSpire(ctx, capPoly, zFloor + p.h - 0.5 * u, p.x, p.y, zFloor + p.h + 4.8 * u, yaw, mat.accent, cx, cy, 0.75);
-
-      // Warm lit habitat window slit on front wall
-      const win = projectIso(p.x + p.r * 0.5, p.y + p.r * 0.5, zFloor + p.h * 0.5, yaw, cx, cy);
-      ctx.fillStyle = age >= 3 ? mat.glow : '#FDE68A';
-      ctx.fillRect(win.x - 2.0 * u, win.y - 1.4 * u, 4.0 * u, 2.4 * u);
-      if (zFloor + p.h + 4.8 * u > maxRoof) maxRoof = zFloor + p.h + 4.8 * u;
-    }
-
-    // Age III/IV central upper arcology tower
-    if (age >= 3) {
-      const upperH = (age === 4 ? 14.0 : 9.0) * u;
-      drawIsoCylinder(ctx, 0, 0, 7.6 * u, zFloor + 8.0 * u, zFloor + 8.0 * u + upperH, yaw, mat.accent, cx, cy, {
-        topRadius: 6.2 * u,
-        outlineWidth: 0.9,
-      });
-      maxRoof = zFloor + 8.0 * u + upperH;
-      if (age === 4) {
-        const crown = makeRegularPoly(6.4 * u, 6, 0, 0);
-        drawIsoSpire(ctx, crown, maxRoof - 0.5 * u, 0, 0, maxRoof + 7.2 * u, yaw, mat.gold, cx, cy);
-        maxRoof += 7.2 * u;
-      }
-    }
-
-    if (age >= 2) {
-      drawBuildingBanner(ctx, cx, cy, u, 8.5 * u, 6.5 * u, zFloor, 10.5 * u, yaw, teamColor);
-    }
-    drawBuildingPos2Ornaments(ctx, cx, cy, u, baseR * 0.88, maxRoof - 4 * u, maxRoof, age, pos2Bases, mat);
-  } else if (buildingClass === 'barracks') {
-    // BARRACKS: Fortified war foundry with dark recessed deployment gate, rally ramp & twin pylons
-    const mainW = 30 * u;
-    const mainD = 24 * u;
-    const bodyH = 13.5 * u * ageH;
-    const mainPoly = makeRectPoly(mainW, mainD, -2 * u, -2 * u, 3.0 * u);
-    drawExtrudedPolygon(ctx, mainPoly, zFloor, zFloor + bodyH, yaw, mat.hull, cx, cy, {
-      topScale: 0.9,
+  } else {
+    const padPoly =
+      age === 5
+        ? makeRegularPoly(8, basePadR)
+        : makeRectPoly(basePadR * 1.52, basePadR * 1.44);
+    drawExtrudedPolygon(ctx, padPoly, 0, 5.5 * u, Math.PI / 4, stonePal, cx, cy, {
+      topScale: 0.96,
       outlineWidth: 1.0,
     });
-
-    // Armored front muster ramp facing front-right (+X)
-    const rampPoly = makeRectPoly(11.0 * u, 13.0 * u, 14.5 * u, 0, 1.0 * u);
-    drawExtrudedPolygon(ctx, rampPoly, zFloor - 1.5 * u, zFloor + 1.4 * u, yaw, mat.metal, cx, cy, {
-      outlineWidth: 0.85,
-    });
-
-    // Dark recessed blast-bay gate + glowing interior hearth strip
-    const gatePoly = makeRectPoly(3.4 * u, 11.5 * u, 11.8 * u, 0, 0.5 * u);
-    drawExtrudedPolygon(ctx, gatePoly, zFloor + 0.4 * u, zFloor + 9.2 * u * Math.min(1.15, ageH), yaw, mat.obsidian, cx, cy, {
-      outlineWidth: 0.85,
-    });
-    const hearth = projectIso(13.6 * u, 0, zFloor + 4.4 * u, yaw, cx, cy);
-    ctx.fillStyle = age >= 3 ? mat.glow : '#F59E0B';
-    ctx.beginPath();
-    ctx.ellipse(hearth.x, hearth.y, 3.6 * u, 2.2 * u, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Twin flanking foundry guard pylons
-    let zPeak = zFloor + bodyH;
-    for (const side of [-1, 1] as const) {
-      const pylonH = (bodyH + (age >= 3 ? 8.0 : 4.2) * u);
-      const pylonPoly = makeRectPoly(7.2 * u, 7.2 * u, 8.2 * u, side * 11.2 * u, 1.4 * u);
-      drawExtrudedPolygon(ctx, pylonPoly, zFloor, zFloor + pylonH, yaw, mat.sub, cx, cy, {
-        topScale: 0.82,
-        outlineWidth: 0.9,
-      });
-      if (age >= 2) {
-        drawBuildingBanner(ctx, cx, cy, u, 8.2 * u, side * 11.2 * u, zFloor + pylonH, 8.5 * u, yaw, teamColor);
-      }
-      if (zFloor + pylonH > zPeak) zPeak = zFloor + pylonH;
-    }
-
-    // Roof armored foundry superstructure
-    const roofBox = makeRectPoly(17 * u, 14 * u, -4 * u, -2 * u, 2.0 * u);
-    drawExtrudedPolygon(ctx, roofBox, zFloor + bodyH, zFloor + bodyH + 5.6 * u * ageH, yaw, mat.accent, cx, cy, {
-      topScale: 0.8,
-      outlineWidth: 0.9,
-    });
-    zPeak = Math.max(zPeak, zFloor + bodyH + 5.6 * u * ageH);
-
-    if (age === 4) {
-      drawBuildingAgeIVVeins(ctx, cx, cy, u, baseR * 0.72, zFloor + bodyH, yaw, mat.glow);
-    }
-    drawBuildingPos2Ornaments(ctx, cx, cy, u, baseR * 0.84, zFloor + bodyH, zPeak, age, pos2Bases, mat);
-  } else if (buildingClass === 'tower') {
-    // TOWER: Tall tapered watch-bastion shaft + elevated cylindrical gun turret + heavy barrels
-    const shaftPoly = makeDnaFootprint(baseR * 0.62, sides, morph);
-    const shaftH = 18.5 * u * ageH;
-    drawExtrudedPolygon(ctx, shaftPoly, zFloor, zFloor + shaftH, yaw, mat.hull, cx, cy, {
-      topScale: 0.68,
-      outlineWidth: 1.0,
-    });
-
-    // Parapet turret collar deck
-    const zDeck = zFloor + shaftH;
-    const collarPoly = makeRegularPoly(baseR * 0.56, 8, 0, 0);
-    drawExtrudedPolygon(ctx, collarPoly, zDeck - 1.2 * u, zDeck + 3.2 * u, yaw, mat.sub, cx, cy, {
-      outlineWidth: 0.9,
-    });
-
-    // Cylindrical rotating gun turret head
-    const turretZ = zDeck + 3.0 * u;
-    const turretH = (age >= 3 ? 8.4 : 6.6) * u;
-    drawIsoCylinder(ctx, 0, 0, 9.2 * u, turretZ, turretZ + turretH, yaw, mat.accent, cx, cy, {
-      topRadius: 7.8 * u,
-      outlineWidth: 0.95,
-    });
-
-    // Gun barrels pointing front-right (+X)
-    const barrelCount = age === 1 ? 1 : age >= 4 ? 3 : 2;
-    const barrelOffsets = barrelCount === 1 ? [0] : barrelCount === 2 ? [-2.8 * u, 2.8 * u] : [-3.8 * u, 0, 3.8 * u];
-    const barrelLen = (age === 1 ? 16 : age === 2 ? 19 : age === 3 ? 21 : 23) * u;
-    for (const by of barrelOffsets) {
-      drawIsoStrut(
-        ctx,
-        { x: 5.5 * u, y: by, z: turretZ + turretH * 0.58 },
-        { x: barrelLen, y: by, z: turretZ + turretH * 0.72 },
-        2.8 * u,
-        yaw,
-        mat.metal.base,
-        cx,
-        cy,
-        '#F8FAFC'
-      );
-    }
-
-    // Team targeting optic dome atop turret
-    const dome = projectIso(0, 0, turretZ + turretH + 0.5 * u, yaw, cx, cy);
-    ctx.fillStyle = teamColor;
-    ctx.beginPath();
-    ctx.arc(dome.x, dome.y, 3.4 * u, 0, Math.PI * 2);
-    ctx.fill();
-
-    if (age >= 2) {
-      drawBuildingBanner(ctx, cx, cy, u, -8.5 * u, -8.5 * u, zDeck + 2.5 * u, 8.8 * u, yaw, teamColor);
-    }
-    if (age === 4) {
-      const cap = makeRegularPoly(5.5 * u, 6, 0, 0);
-      drawIsoSpire(ctx, cap, turretZ + turretH, 0, 0, turretZ + turretH + 6.8 * u, yaw, mat.gold, cx, cy);
-    }
-    drawBuildingPos2Ornaments(
-      ctx,
-      cx,
-      cy,
-      u,
-      baseR * 0.68,
-      zDeck + 2.0 * u,
-      turretZ + turretH + (age === 4 ? 6.8 : 1.0) * u,
-      age,
-      pos2Bases,
-      mat
-    );
-  } else if (buildingClass === 'fort') {
-    // FORT: Star-fortress with thick curtain walls, 4 prominent corner bastion towers & central apex keep
-    const wallH = 11.5 * u * ageH;
-    const curtainPoly = makeRectPoly(38 * u, 38 * u, 0, 0, 6.0 * u);
-    drawExtrudedPolygon(ctx, curtainPoly, zFloor, zFloor + wallH, yaw, mat.hull, cx, cy, {
-      topScale: 0.92,
-      outlineWidth: 1.0,
-    });
-
-    // 4 Corner Bastion Towers (painter's sorted by world Y so front towers cleanly overlap back keep)
-    const bastionDist = 17.5 * u;
-    const bastionH = (wallH + 6.5 * u * ageH);
-    const corners = [
-      { x: -bastionDist, y: -bastionDist },
-      { x: bastionDist, y: -bastionDist },
-      { x: -bastionDist, y: bastionDist },
-      { x: bastionDist, y: bastionDist },
-    ]
-      .map((c) => ({ ...c, ry: projectIso(c.x, c.y, 0, yaw, cx, cy).ry }))
-      .sort((a, b) => a.ry - b.ry);
-
-    const drawBastion = (bx: number, by: number) => {
-      drawIsoCylinder(ctx, bx, by, 7.6 * u, zFloor - 1 * u, zFloor + bastionH, yaw, mat.sub, cx, cy, {
-        topRadius: 6.8 * u,
-        outlineWidth: 0.9,
-      });
-      if (age >= 2) {
-        drawIsoRing(ctx, bx, by, 7.2 * u, zFloor + bastionH + 0.4 * u, yaw, teamColor, 1.4 * u, cx, cy, 0.2);
-      }
-      if (age >= 3) {
-        const cap = makeRegularPoly(5.2 * u, 4, bx, by);
-        drawIsoSpire(ctx, cap, zFloor + bastionH, bx, by, zFloor + bastionH + 5.8 * u, yaw, mat.accent, cx, cy, 0.75);
-      }
-    };
-
-    // Draw back bastions first
-    for (const c of corners) {
-      if (c.ry < 0) drawBastion(c.x, c.y);
-    }
-
-    // Central raised Apex War-Keep
-    const keepH = 14.0 * u * ageH;
-    const keepPoly = makeDnaFootprint(14.5 * u, sides, morph);
-    const zKeepBase = zFloor + wallH - 1.5 * u;
-    const zKeepTop = zKeepBase + keepH;
-    drawExtrudedPolygon(ctx, keepPoly, zKeepBase, zKeepTop, yaw, mat.accent, cx, cy, {
-      topScale: 0.78,
-      outlineWidth: 1.0,
-    });
-
-    // Central glowing Apex Forge Diamond/Crystal
-    const forgeBase = makeRegularPoly(7.2 * u, 4, 0, 0);
-    const forgePeak = zKeepTop + (age >= 4 ? 12.5 : 8.2) * u;
-    drawIsoSpire(ctx, forgeBase, zKeepTop - 0.5 * u, 0, 0, forgePeak, yaw, { base: mat.glow, rim: '#FFFFFF' }, cx, cy, 0.85);
-
-    if (age >= 2) {
-      drawBuildingBanner(ctx, cx, cy, u, -8 * u, -8 * u, zKeepTop, 9.5 * u, yaw, teamColor);
-    }
-    if (age === 4) {
-      drawBuildingAgeIVVeins(ctx, cx, cy, u, 18 * u, zFloor + wallH, yaw, mat.glow);
-    }
-
-    // Draw front bastions in front of central keep
-    for (const c of corners) {
-      if (c.ry >= 0) drawBastion(c.x, c.y);
-    }
-
-    drawBuildingPos2Ornaments(ctx, cx, cy, u, baseR * 0.82, zKeepTop - 2 * u, forgePeak, age, pos2Bases, mat);
   }
+
+  // ---- NEXUS (Stadhuis / Hoofdgebouw) ----
+  if (buildingClass === 'nexus') {
+    if (age === 1) {
+      // T1 STEENTIJD: Grand tribal longhouse/hearth hut + carved DNA monoliths + campfire core
+      drawIsoCylinder(ctx, 0, 0, 26 * u, 4 * u, 21 * u, 0, woodPal, cx, cy, { topRadius: 24 * u });
+      drawIsoSpire(ctx, makeRegularPoly(8, 29 * u), 20 * u, 0, 0, 46 * u, Math.PI / 8, roofPal, cx, cy);
+      overlayPatternPath(ctx, roofPattern, 0.55, () => {
+        ctx.beginPath();
+        ctx.moveTo(cx, cy - 46 * u);
+        ctx.lineTo(cx + 28 * u, cy - 18 * u);
+        ctx.lineTo(cx, cy - 4 * u);
+        ctx.lineTo(cx - 28 * u, cy - 18 * u);
+        ctx.closePath();
+      });
+      // Flanking carved DNA monolith stones
+      for (const sx of [-26 * u, 26 * u]) {
+        const mono = makeRectPoly(9 * u, 7 * u);
+        drawExtrudedPolygon(ctx, mono, 0, 26 * u, 0.2, stonePal, cx + sx, cy + 4 * u, { topScale: 0.72 });
+        overlayTexturedIsoBox(ctx, mono, cx + sx, cy + 4 * u, 0, 26 * u, wallPattern, 0.6, 0.2);
+      }
+      // Glowing hearth campfire in front
+      const firePt = projectIso(0, 22 * u, 3 * u, 0, cx, cy);
+      ctx.fillStyle = '#F97316';
+      ctx.beginPath();
+      ctx.arc(firePt.x, firePt.y, 5.2 * u, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#FDE047';
+      ctx.beginPath();
+      ctx.arc(firePt.x, firePt.y - 1 * u, 2.7 * u, 0, Math.PI * 2);
+      ctx.fill();
+      drawFlagBanner(ctx, cx + 15 * u, cy - 30 * u, 16 * u, teamColor, st.accent, st.domBase, u);
+    } else if (age === 2) {
+      // T2 BRONSTIJD: Terraced limestone ziggurat hall with columns, terracotta roof & bronze brazier
+      const tier1 = makeRectPoly(46 * u, 42 * u);
+      drawExtrudedPolygon(ctx, tier1, 5 * u, 22 * u, Math.PI / 4, stonePal, cx, cy, { topScale: 0.92 });
+      overlayTexturedIsoBox(ctx, tier1, cx, cy, 5 * u, 22 * u, wallPattern, 0.55, Math.PI / 4);
+      const tier2 = makeRectPoly(30 * u, 28 * u);
+      drawExtrudedPolygon(ctx, tier2, 22 * u, 36 * u, Math.PI / 4, roofPal, cx, cy, { topScale: 0.8 });
+      overlayTexturedIsoBox(ctx, tier2, cx, cy, 22 * u, 36 * u, roofPattern, 0.65, Math.PI / 4);
+      // Bronze columns on front corners
+      for (const [ox, oy] of [[-18, 16], [18, 16], [0, 22]]) {
+        drawIsoCylinder(ctx, ox * u, oy * u, 3.2 * u, 5 * u, 22 * u, 0, metalPal, cx, cy);
+      }
+      // Central bronze brazier flame
+      drawIsoCylinder(ctx, 0, 0, 7 * u, 36 * u, 42 * u, 0, metalPal, cx, cy, { topRadius: 9 * u });
+      ctx.fillStyle = '#FB923C';
+      ctx.beginPath();
+      ctx.arc(cx, cy - 44 * u, 5 * u, 0, Math.PI * 2);
+      ctx.fill();
+      drawFlagBanner(ctx, cx - 16 * u, cy - 34 * u, 18 * u, teamColor, st.accent, st.domBase, u);
+    } else if (age === 3) {
+      // T3 MIDDELEEUWEN: Stone keep + half-timbered guild upper hall + steep pitched DNA roof + bell spire
+      const keep = makeRectPoly(46 * u, 42 * u);
+      drawExtrudedPolygon(ctx, keep, 5 * u, 24 * u, Math.PI / 4, stonePal, cx, cy);
+      overlayTexturedIsoBox(ctx, keep, cx, cy, 5 * u, 24 * u, wallPattern, 0.52, Math.PI / 4);
+      // Half-timbered guild hall overhanging slightly
+      const hall = makeRectPoly(34 * u, 32 * u);
+      drawExtrudedPolygon(ctx, hall, 24 * u, 39 * u, Math.PI / 4, makePalette('#D8CFC2'), cx, cy);
+      // Steep roof spire
+      drawIsoSpire(ctx, makeRegularPoly(4, 27 * u), 38 * u, 0, 0, 60 * u, Math.PI / 4, roofPal, cx, cy);
+      overlayPatternPath(ctx, roofPattern, 0.72, () => {
+        ctx.beginPath();
+        ctx.moveTo(cx, cy - 60 * u);
+        ctx.lineTo(cx + 26 * u, cy - 38 * u);
+        ctx.lineTo(cx, cy - 23 * u);
+        ctx.lineTo(cx - 26 * u, cy - 38 * u);
+        ctx.closePath();
+      });
+      // Corner stone turrets
+      for (const sx of [-24 * u, 24 * u]) {
+        drawIsoCylinder(ctx, 0, 0, 7.5 * u, 4 * u, 30 * u, 0, stonePal, cx + sx, cy + 2 * u);
+        drawIsoSpire(ctx, makeRegularPoly(6, 8.5 * u), 30 * u, 0, 0, 42 * u, 0, roofPal, cx + sx, cy + 2 * u);
+      }
+      drawFlagBanner(ctx, cx, cy - 58 * u, 16 * u, teamColor, st.accent, st.domBase, u);
+    } else if (age === 4) {
+      // T4 INDUSTRIEEL: Brick & cast-iron townhall/foundry + brass gear + smoking chimneys (or bio-boiler)
+      const hall = makeRectPoly(48 * u, 42 * u);
+      drawExtrudedPolygon(ctx, hall, 5 * u, 27 * u, Math.PI / 4, stonePal, cx, cy);
+      overlayTexturedIsoBox(ctx, hall, cx, cy, 5 * u, 27 * u, wallPattern, 0.58, Math.PI / 4);
+      const upper = makeRectPoly(32 * u, 28 * u);
+      drawExtrudedPolygon(ctx, upper, 27 * u, 40 * u, Math.PI / 4, roofPal, cx, cy, { topScale: 0.88 });
+      overlayTexturedIsoBox(ctx, upper, cx, cy, 27 * u, 40 * u, roofPattern, 0.68, Math.PI / 4);
+      // Industrial smokestacks (or V bio-dome boiler / A copper tesla spire)
+      for (const [sx, sy] of [[-18 * u, -10 * u], [18 * u, -10 * u]]) {
+        drawIsoCylinder(ctx, 0, 0, 5.2 * u, 22 * u, 54 * u, 0, metalPal, cx + sx, cy + sy, { topRadius: 4 * u });
+        ctx.fillStyle = withAlpha(st.domBase === 'A' ? st.glow : '#CBD5E1', 0.42);
+        ctx.beginPath();
+        ctx.arc(cx + sx + 2 * u, cy + sy - 58 * u, 5.5 * u, 0, Math.PI * 2);
+        ctx.arc(cx + sx + 7 * u, cy + sy - 63 * u, 4.2 * u, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      // Brass clock / cogwheel emblem on front
+      const gearPt = projectIso(0, 18 * u, 24 * u, 0, cx, cy);
+      ctx.fillStyle = '#E5B869';
+      ctx.strokeStyle = '#090D14';
+      ctx.lineWidth = 1.4 * u;
+      ctx.beginPath();
+      ctx.arc(gearPt.x, gearPt.y, 6.2 * u, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      drawDnaSigil(ctx, st.domBase, gearPt.x, gearPt.y, 3.6 * u, '#0B0E14');
+      drawFlagBanner(ctx, cx, cy - 40 * u, 16 * u, teamColor, st.accent, st.domBase, u);
+    } else {
+      // T5 MODERN / BIOGENETISCH: Composite glass arcology + DNA-specific core!
+      const oct = makeRegularPoly(8, 32 * u);
+      drawExtrudedPolygon(ctx, oct, 5 * u, 24 * u, Math.PI / 8, stonePal, cx, cy, { topScale: 0.9 });
+      overlayTexturedIsoBox(ctx, oct, cx, cy, 5 * u, 24 * u, wallPattern, 0.62, Math.PI / 8);
+
+      const corePoly = makeRegularPoly(6, 20 * u);
+      drawExtrudedPolygon(ctx, corePoly, 24 * u, 44 * u, 0, roofPal, cx, cy, { topScale: 0.82 });
+      overlayTexturedIsoBox(ctx, corePoly, cx, cy, 24 * u, 44 * u, roofPattern, 0.72, 0);
+
+      if (st.domBase === 'V') {
+        // Solarpunk glass biodome with living canopy
+        ctx.save();
+        const domeGrad = ctx.createRadialGradient(cx - 5 * u, cy - 48 * u, 2 * u, cx, cy - 44 * u, 19 * u);
+        domeGrad.addColorStop(0, '#A7F3D0');
+        domeGrad.addColorStop(0.55, '#10B981');
+        domeGrad.addColorStop(1, '#065F46');
+        ctx.fillStyle = domeGrad;
+        ctx.strokeStyle = '#D1FAE5';
+        ctx.lineWidth = 1.4 * u;
+        ctx.beginPath();
+        ctx.arc(cx, cy - 42 * u, 16 * u, Math.PI, 0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      } else {
+        // Crystal ley-reactor / composite pinnacle + glowing energy rings
+        drawIsoSpire(ctx, makeRegularPoly(6, 13 * u), 44 * u, 0, 0, 68 * u, 0, makePalette(st.accent, '#FFFFFF'), cx, cy);
+        drawIsoRing(ctx, 0, 0, 21 * u, 46 * u, 0, st.glow, 2.2 * u, cx, cy);
+        drawIsoRing(ctx, 0, 0, 14 * u, 56 * u, 0, '#FFFFFF', 1.4 * u, cx, cy);
+      }
+      // Illuminated architectural sky-strips
+      drawIsoStrut(ctx, { x: -24 * u, y: 0, z: 6 * u }, { x: -12 * u, y: 0, z: 46 * u }, 2.4 * u, 0, st.glow, cx, cy);
+      drawIsoStrut(ctx, { x: 24 * u, y: 0, z: 6 * u }, { x: 12 * u, y: 0, z: 46 * u }, 2.4 * u, 0, st.glow, cx, cy);
+    }
+    return;
+  }
+
+  // ---- HOUSE (Woonhuis / Wijk) ----
+  if (buildingClass === 'house') {
+    if (age === 1) {
+      // Round thatch & hide hut
+      drawIsoCylinder(ctx, 0, 0, 18 * u, 0, 14 * u, 0, woodPal, cx, cy, { topRadius: 17 * u });
+      drawIsoSpire(ctx, makeRegularPoly(8, 21 * u), 13 * u, 0, 0, 33 * u, 0, roofPal, cx, cy);
+      overlayPatternPath(ctx, roofPattern, 0.55, () => {
+        ctx.beginPath();
+        ctx.arc(cx, cy - 19 * u, 18 * u, 0, Math.PI * 2);
+      });
+    } else if (age === 2) {
+      // Sandstone courtyard house with terracotta flat-trimmed roof
+      const body = makeRectPoly(30 * u, 26 * u);
+      drawExtrudedPolygon(ctx, body, 5 * u, 21 * u, Math.PI / 4, stonePal, cx, cy);
+      overlayTexturedIsoBox(ctx, body, cx, cy, 5 * u, 21 * u, wallPattern, 0.52, Math.PI / 4);
+      const roof = makeRectPoly(24 * u, 20 * u);
+      drawExtrudedPolygon(ctx, roof, 21 * u, 27 * u, Math.PI / 4, roofPal, cx, cy, { topScale: 0.72 });
+      overlayTexturedIsoBox(ctx, roof, cx, cy, 21 * u, 27 * u, roofPattern, 0.65, Math.PI / 4);
+    } else if (age === 3) {
+      // Medieval half-timbered cottage with pitched DNA roof
+      const body = makeRectPoly(30 * u, 26 * u);
+      drawExtrudedPolygon(ctx, body, 5 * u, 22 * u, Math.PI / 4, makePalette('#D6CEC0'), cx, cy);
+      overlayTexturedIsoBox(ctx, body, cx, cy, 5 * u, 22 * u, wallPattern, 0.42, Math.PI / 4);
+      drawIsoSpire(ctx, makeRegularPoly(4, 23 * u), 22 * u, 0, 0, 42 * u, Math.PI / 4, roofPal, cx, cy);
+      overlayPatternPath(ctx, roofPattern, 0.7, () => {
+        ctx.beginPath();
+        ctx.moveTo(cx, cy - 42 * u);
+        ctx.lineTo(cx + 22 * u, cy - 22 * u);
+        ctx.lineTo(cx, cy - 10 * u);
+        ctx.lineTo(cx - 22 * u, cy - 22 * u);
+        ctx.closePath();
+      });
+    } else if (age === 4) {
+      // Industrial brick townhouse with chimney
+      const body = makeRectPoly(32 * u, 26 * u);
+      drawExtrudedPolygon(ctx, body, 5 * u, 27 * u, Math.PI / 4, stonePal, cx, cy);
+      overlayTexturedIsoBox(ctx, body, cx, cy, 5 * u, 27 * u, wallPattern, 0.56, Math.PI / 4);
+      const cap = makeRectPoly(30 * u, 24 * u);
+      drawExtrudedPolygon(ctx, cap, 27 * u, 33 * u, Math.PI / 4, roofPal, cx, cy, { topScale: 0.82 });
+      drawIsoCylinder(ctx, 0, 0, 3 * u, 28 * u, 42 * u, 0, metalPal, cx + 10 * u, cy - 4 * u);
+    } else {
+      // Modern composite hab-pod with glowing solar/DNA roof
+      const hex = makeRegularPoly(6, 22 * u);
+      drawExtrudedPolygon(ctx, hex, 5 * u, 24 * u, 0, stonePal, cx, cy, { topScale: 0.9 });
+      overlayTexturedIsoBox(ctx, hex, cx, cy, 5 * u, 24 * u, wallPattern, 0.6, 0);
+      drawIsoCylinder(ctx, 0, 0, 14 * u, 24 * u, 31 * u, 0, roofPal, cx, cy, { topRadius: 10 * u });
+      drawIsoRing(ctx, 0, 0, 15 * u, 25 * u, 0, st.glow, 1.8 * u, cx, cy);
+    }
+    return;
+  }
+
+  // ---- BARRACKS (Kazerne / Werkplaats) ----
+  if (buildingClass === 'barracks') {
+    const body = makeRectPoly(42 * u, 32 * u);
+    const wallH = age === 1 ? 18 * u : age === 2 ? 22 * u : age === 3 ? 25 * u : age === 4 ? 28 * u : 30 * u;
+    drawExtrudedPolygon(ctx, body, age === 1 ? 0 : 5 * u, wallH, Math.PI / 4, age === 1 ? woodPal : stonePal, cx, cy);
+    overlayTexturedIsoBox(ctx, body, cx, cy, age === 1 ? 0 : 5 * u, wallH, wallPattern, 0.58, Math.PI / 4);
+
+    // Roof/Workshop top
+    const roofPoly = makeRectPoly(38 * u, 28 * u);
+    drawExtrudedPolygon(ctx, roofPoly, wallH, wallH + 12 * u, Math.PI / 4, roofPal, cx, cy, { topScale: 0.72 });
+    overlayTexturedIsoBox(ctx, roofPoly, cx, cy, wallH, wallH + 12 * u, roofPattern, 0.72, Math.PI / 4);
+
+    if (age === 4) {
+      drawIsoCylinder(ctx, 0, 0, 4.2 * u, wallH + 4 * u, wallH + 25 * u, 0, metalPal, cx - 12 * u, cy - 6 * u);
+    } else if (age === 5) {
+      drawIsoRing(ctx, 0, 0, 17 * u, wallH + 13 * u, 0, st.glow, 2 * u, cx, cy);
+    }
+    drawFlagBanner(ctx, cx + 16 * u, cy - wallH + 2 * u, 18 * u, teamColor, st.accent, st.domBase, u);
+    return;
+  }
+
+  // ---- TOWER (Wachttoren) ----
+  if (buildingClass === 'tower') {
+    const shaftH = age === 1 ? 34 * u : age === 2 ? 38 * u : age === 3 ? 44 * u : age === 4 ? 48 * u : 52 * u;
+    const shaftPoly = age === 5 ? makeRegularPoly(6, 13 * u) : makeRectPoly(19 * u, 19 * u);
+    drawExtrudedPolygon(ctx, shaftPoly, age === 1 ? 0 : 5 * u, shaftH, Math.PI / 4, age === 1 ? woodPal : stonePal, cx, cy, {
+      topScale: 0.85,
+    });
+    overlayTexturedIsoBox(ctx, shaftPoly, cx, cy, age === 1 ? 0 : 5 * u, shaftH, wallPattern, 0.58, Math.PI / 4);
+
+    const crown = makeRectPoly(23 * u, 23 * u);
+    drawExtrudedPolygon(ctx, crown, shaftH - 2 * u, shaftH + 9 * u, Math.PI / 4, roofPal, cx, cy);
+    overlayTexturedIsoBox(ctx, crown, cx, cy, shaftH - 2 * u, shaftH + 9 * u, roofPattern, 0.72, Math.PI / 4);
+
+    if (age === 5) {
+      drawIsoSpire(ctx, makeRegularPoly(6, 8 * u), shaftH + 9 * u, 0, 0, shaftH + 24 * u, 0, makePalette(st.accent, '#FFFFFF'), cx, cy);
+      drawIsoRing(ctx, 0, 0, 13 * u, shaftH + 12 * u, 0, st.glow, 1.8 * u, cx, cy);
+    } else {
+      drawIsoSpire(ctx, makeRegularPoly(4, 13 * u), shaftH + 9 * u, 0, 0, shaftH + 21 * u, Math.PI / 4, teamPal, cx, cy);
+    }
+    return;
+  }
+
+  // ---- FORT (Fort Bastion) ----
+  const fortBase = makeRectPoly(48 * u, 48 * u);
+  const fortH = age === 1 ? 22 * u : age <= 3 ? 28 * u : 32 * u;
+  drawExtrudedPolygon(ctx, fortBase, age === 1 ? 0 : 5 * u, fortH, Math.PI / 4, age === 1 ? woodPal : stonePal, cx, cy, {
+    topScale: 0.9,
+  });
+  overlayTexturedIsoBox(ctx, fortBase, cx, cy, age === 1 ? 0 : 5 * u, fortH, wallPattern, 0.6, Math.PI / 4);
+
+  // 4 Corner bastions
+  for (const [bx, by] of [[-21, -8], [21, -8], [-21, 10], [21, 10]]) {
+    drawIsoCylinder(ctx, 0, 0, 8.5 * u, 4 * u, fortH + 10 * u, 0, age >= 4 ? metalPal : stonePal, cx + bx * u, cy + by * u);
+  }
+  const citadel = makeRegularPoly(age === 5 ? 8 : 4, 18 * u);
+  drawExtrudedPolygon(ctx, citadel, fortH, fortH + 16 * u, Math.PI / 4, roofPal, cx, cy, { topScale: 0.8 });
+  overlayTexturedIsoBox(ctx, citadel, cx, cy, fortH, fortH + 16 * u, roofPattern, 0.72, Math.PI / 4);
+  if (age === 5) {
+    drawIsoRing(ctx, 0, 0, 20 * u, fortH + 18 * u, 0, st.glow, 2.2 * u, cx, cy);
+  }
+  drawFlagBanner(ctx, cx, cy - fortH - 15 * u, 18 * u, teamColor, st.accent, st.domBase, u);
 }
 
-/**
- * Bakes an 8-direction × 4-frame (idle, walkA, walkB, attack) 2.5D OffscreenCanvas sprite sheet
- * for all 5 unit classes of a faction at a given AgeTier.
- * Columns = animation frames (0..3), Rows = directions (0..7, dir=6 front-right isometric).
- */
+// ---------------------------------------------------------------------------
+// 5. SPRITE SHEET & FACTION PORTRAIT BAKERS (Backwards Compatible API)
+// ---------------------------------------------------------------------------
+
 export function bakeUnitSheet(
   profile: FactionProfile,
   teamColor: string,
@@ -1761,7 +1706,6 @@ export function bakeUnitSheet(
 
   for (const uc of UNIT_CLASSES) {
     const { canvas, ctx } = createSurface(sheetWidth, sheetHeight);
-
     for (let dir = 0; dir < UNIT_SHEET_ROWS; dir++) {
       for (let frame = 0; frame < UNIT_SHEET_COLS; frame++) {
         const ox = frame * cellSize;
@@ -1784,7 +1728,6 @@ export function bakeUnitSheet(
         ctx.restore();
       }
     }
-
     sheets[uc] = canvas;
   }
 
@@ -1807,10 +1750,6 @@ export function bakeUnitSheet(
   return atlas;
 }
 
-/**
- * Bakes high-resolution 2.5D portrait/icon sprites for all 5 units (at dir=6 front-right isometric)
- * and all 5 buildings for a faction at the requested AgeTier (defaults to Age 1 for backwards compatibility).
- */
 export function bakeFactionSprites(
   profile: FactionProfile,
   teamColor: string,
@@ -1852,10 +1791,7 @@ export function bakeFactionSprites(
   return baked;
 }
 
-export function blitSpriteToCanvas(
-  source: SpriteSurface,
-  target: HTMLCanvasElement
-): void {
+export function blitSpriteToCanvas(source: SpriteSurface, target: HTMLCanvasElement): void {
   const ctx = target.getContext('2d');
   if (!ctx) return;
   ctx.clearRect(0, 0, target.width, target.height);

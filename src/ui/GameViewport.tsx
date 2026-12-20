@@ -78,9 +78,10 @@ export function GameViewport({
     [participants]
   );
 
+  const playerAge = hud?.age ?? 1;
   const playerSprites = useMemo(
-    () => bakeFactionSprites(playerParticipant.profile, playerParticipant.teamColor, 96),
-    [playerParticipant]
+    () => bakeFactionSprites(playerParticipant.profile, playerParticipant.teamColor, 96, playerAge),
+    [playerParticipant, playerAge]
   );
 
   const updatePlacementMode = useCallback((buildingClass: BuildingClass | null) => {

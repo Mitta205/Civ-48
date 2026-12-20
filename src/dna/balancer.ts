@@ -1,4 +1,5 @@
 import {
+  AGE_TIERS,
   AgeModifiers,
   AgeTier,
   BaseVectorMap,
@@ -12,7 +13,7 @@ import {
   UnitBlueprint,
   UnitClass,
 } from './genomeTypes';
-import { getLatentFactor, parseGenomeCore, ParsedGenomeCore } from './genomeParser';
+import { getLatentFactor, getModulatorFactor, parseGenomeCore, ParsedGenomeCore } from './genomeParser';
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
@@ -195,6 +196,7 @@ const AGE_STAT_SCALE: Record<AgeTier, number> = {
   2: 1.08,
   3: 1.18,
   4: 1.3,
+  5: 1.44,
 };
 
 function buildUnitBlueprint(
@@ -351,7 +353,7 @@ export function buildFactionProfile(dnaInput: CIV48String): FactionProfile {
 
   const ages = {} as Record<AgeTier, AgeModifiers>;
 
-  ([1, 2, 3, 4] as AgeTier[]).forEach((age) => {
+  AGE_TIERS.forEach((age) => {
     const rawWeights = core.ageRawWeights[age];
     const multipliers = normalizeBaseVector(
       rawWeights,
@@ -374,6 +376,7 @@ export function buildFactionProfile(dnaInput: CIV48String): FactionProfile {
       age,
       rawWeights,
       multipliers,
+      modulatorWeightFactor: getModulatorFactor(age),
       latentWeightFactor: getLatentFactor(age),
       awakenedLatentBases: core.ageAwakenedLatent[age],
       gatherRateMult: Number((multipliers.O * econPenalty).toFixed(2)),

@@ -5,7 +5,29 @@ export type GeneSymbol = CoreBase | CatalystSymbol;
 export const CORE_BASES: readonly CoreBase[] = ['F', 'V', 'A', 'K', 'S', 'X', 'O', 'N'] as const;
 export const CATALYSTS: readonly CatalystSymbol[] = ['!', '?'] as const;
 
-export type AgeTier = 1 | 2 | 3 | 4;
+export type AgeTier = 1 | 2 | 3 | 4 | 5;
+export const AGE_TIERS: readonly AgeTier[] = [1, 2, 3, 4, 5] as const;
+export const AGE_ROMAN: Record<AgeTier, string> = {
+  1: 'I',
+  2: 'II',
+  3: 'III',
+  4: 'IV',
+  5: 'V',
+};
+export const AGE_LABELS: Record<AgeTier, string> = {
+  1: 'Steentijd',
+  2: 'Bronstijd',
+  3: 'Middeleeuwen',
+  4: 'Industrieel',
+  5: 'Modern',
+};
+export const AGE_GENE_STATUS: Record<AgeTier, string> = {
+  1: 'Pos0 100%',
+  2: 'Pos1 50%',
+  3: 'Pos1 100%',
+  4: 'Pos2 50%',
+  5: 'Pos2 100%',
+};
 export type UnitClass = 'worker' | 'vanguard' | 'flanker' | 'ranged' | 'apex';
 export type BuildingClass = 'nexus' | 'house' | 'barracks' | 'tower' | 'fort';
 export type ChassisType = 'bipedal' | 'insectoid' | 'hover' | 'tracked';
@@ -138,7 +160,8 @@ export interface AgeModifiers {
   age: AgeTier;
   rawWeights: BaseVectorMap;
   multipliers: BaseVectorMap; // Z-score normalized [0.70, 1.40]
-  latentWeightFactor: number; // 0 in I/II, 0.5 in III, 1.0 in IV
+  modulatorWeightFactor: number; // 0 in T1, 0.5 in T2, 1.0 in T3-T5
+  latentWeightFactor: number; // 0 in T1-T3, 0.5 in T4, 1.0 in T5
   awakenedLatentBases: CoreBase[];
   gatherRateMult: number;
   carryCapacityBonus: number;

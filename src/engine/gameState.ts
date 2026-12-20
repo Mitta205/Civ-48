@@ -907,10 +907,12 @@ export function createHudSnapshot(state: GameWorldState, zoom: number): HudSnaps
   // Build concise list of active DNA mutations for top HUD
   const activeMutations: string[] = [];
   if (runtime.age === 1) {
-    activeMutations.push('Pos0 Dominant');
+    activeMutations.push('Pos0 Dominant 100%');
   } else if (runtime.age === 2) {
-    activeMutations.push('Pos0+1 Modulator');
+    activeMutations.push('Pos1 Modulator 50%');
   } else if (runtime.age === 3) {
+    activeMutations.push('Pos1 Modulator 100%');
+  } else if (runtime.age === 4) {
     const latent = ageMod.awakenedLatentBases.slice(0, 3).join('/');
     activeMutations.push(latent ? `Pos2 50% (${latent})` : 'Pos2 Latent 50%');
   } else {

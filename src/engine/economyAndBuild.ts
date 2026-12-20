@@ -55,10 +55,11 @@ export const BUILDING_RADIUS: Record<BuildingClass, number> = {
 
 export const MAX_TRAIN_QUEUE = 5;
 
-const AGE_UPGRADE_BASE: Record<2 | 3 | 4, { cost: ResourceCost; duration: number }> = {
-  2: { cost: { biomass: 240, ore: 160, aether: 70 }, duration: 10 },
-  3: { cost: { biomass: 360, ore: 260, aether: 160 }, duration: 14 },
-  4: { cost: { biomass: 500, ore: 380, aether: 280 }, duration: 18 },
+const AGE_UPGRADE_BASE: Record<2 | 3 | 4 | 5, { cost: ResourceCost; duration: number }> = {
+  2: { cost: { biomass: 210, ore: 140, aether: 60 }, duration: 9 },
+  3: { cost: { biomass: 320, ore: 230, aether: 130 }, duration: 12 },
+  4: { cost: { biomass: 440, ore: 340, aether: 220 }, duration: 15 },
+  5: { cost: { biomass: 580, ore: 460, aether: 340 }, duration: 19 },
 };
 
 export interface AgeUpgradeInfo {
@@ -113,8 +114,8 @@ export function getNextAgeUpgradeInfo(
   profile: FactionProfile,
   currentAge: AgeTier
 ): AgeUpgradeInfo | null {
-  if (currentAge >= 4) return null;
-  const targetAge = (currentAge + 1) as 2 | 3 | 4;
+  if (currentAge >= 5) return null;
+  const targetAge = (currentAge + 1) as 2 | 3 | 4 | 5;
   const spec = AGE_UPGRADE_BASE[targetAge];
   const mult = profile.ages[currentAge].ageUpgradeCostMult || 1;
   const cost: ResourceCost = {
@@ -126,13 +127,15 @@ export function getNextAgeUpgradeInfo(
   const nextMod = profile.ages[targetAge];
   let unlockSummary = '';
   if (targetAge === 2) {
-    unlockSummary = 'Activeert Pos1 Modulator-genen op alle eenheden en gebouwen';
+    unlockSummary = 'Bronstijd · Activeert Pos1 Modulator (50%) op eenheden & gebouwen';
   } else if (targetAge === 3) {
+    unlockSummary = 'Middeleeuwen · Volledige Pos1 (100%) · Ontgrendelt Fort & Apex';
+  } else if (targetAge === 4) {
     const latent = nextMod.awakenedLatentBases.slice(0, 3).join('/');
-    unlockSummary = `Ontwaakt Pos2 (${latent || 'Latent'} 50%) · Ontgrendelt Fort & Apex`;
+    unlockSummary = `Industrieel · Ontwaakt Pos2 (${latent || 'Latent'} 50%)`;
   } else {
     const latent = nextMod.awakenedLatentBases.slice(0, 3).join('/');
-    unlockSummary = `Volledige Pos2-evolutie (${latent || 'Latent'} 100%)`;
+    unlockSummary = `Modern · Volledige Pos2-evolutie (${latent || 'Latent'} 100%)`;
   }
 
   return { targetAge, cost, duration: spec.duration, unlockSummary };
@@ -695,7 +698,7 @@ export function cancelUnitProduction(
 export function startAgeUpgrade(state: GameWorldState, factionId: string): boolean {
   const faction = state.factions.find((f) => f.id === factionId);
   const runtime = state.factionRuntime[factionId];
-  if (!faction || !runtime || runtime.ageUpgrade || runtime.age >= 4) return false;
+  if (!faction || !runtime || runtime.ageUpgrade || runtime.age >= 5) return false;
 
   const hasNexus = state.buildings.some(
     (b) => b.factionId === factionId && b.buildingClass === 'nexus' && b.isConstructed && b.hp > 0
@@ -766,17 +769,26 @@ function applyAgeTransition(state: GameWorldState, factionId: string, newAge: Ag
   state.fogDirty = true;
 
   if (factionId === state.playerFactionId) {
-    const roman = newAge === 2 ? 'II' : newAge === 3 ? 'III' : 'IV';
+    const eraMeta: Record<AgeTier, { roman: string; name: string }> = {
+      1: { roman: 'I', name: 'Steentijd' },
+      2: { roman: 'II', name: 'Bronstijd' },
+      3: { roman: 'III', name: 'Middeleeuwen' },
+      4: { roman: 'IV', name: 'Industrieel' },
+      5: { roman: 'V', name: 'Modern' },
+    };
+    const meta = eraMeta[newAge];
     const latent = newAgeMod.awakenedLatentBases.slice(0, 3).join('/');
     const detail =
       newAge === 2
-        ? 'Pos1 Modulator-genen geactiveerd op alle eenheden.'
+        ? 'Pos1 Modulator-genen (50%) geactiveerd op werkkrachten en architectuur.'
         : newAge === 3
-        ? `Latente Pos2-genen (${latent || 'DNA'}) op 50% ontwaakt · Fort & ${faction.profile.apexTrait.title} ontgrendeld.`
-        : `Latente Pos2-genen (${latent || 'DNA'}) op 100% ontwaakt · Maximale DNA-evolutie bereikt.`;
+        ? `Pos1 Modulator (100%) actief · Fort & ${faction.profile.apexTrait.title} ontgrendeld.`
+        : newAge === 4
+        ? `Latente Pos2-genen (${latent || 'DNA'}) op 50% ontwaakt · Industriele evolutie.`
+        : `Latente Pos2-genen (${latent || 'DNA'}) op 100% ontwaakt · Moderne biogenetische topfase.`;
     state.mutationToast = {
       age: newAge,
-      title: `Tijdperk ${roman} bereikt`,
+      title: `Tijdperk ${meta.roman} · ${meta.name}`,
       detail,
       remaining: 5.5,
     };

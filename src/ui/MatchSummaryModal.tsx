@@ -1,12 +1,11 @@
 import { useMemo, useState } from 'react';
 import { ArrowLeft, Check, Copy, Dna, RotateCcw, ShieldAlert, Trophy } from 'lucide-react';
-import { AgeTier, GeneSymbol, MatchParticipant } from '../dna/genomeTypes';
+import { AGE_ROMAN, GeneSymbol, MatchParticipant } from '../dna/genomeTypes';
 import { bakeFactionSprites } from '../dna/spriteBaker';
 import { HudFactionSummary, MatchResult } from '../engine/gameState';
 import { classifyFactionArchetype } from '../ai/utilityAi';
 import { SpriteCanvas } from './DnaInspector';
 
-const AGE_ROMAN: Record<AgeTier, string> = { 1: 'I', 2: 'II', 3: 'III', 4: 'IV' };
 const CHROM_LABELS = ['C1 Morfologie', 'C2 Economie', 'C3 Krijgsleer', 'C4 Doctrine'] as const;
 
 const GENE_COLOR: Record<GeneSymbol, string> = {

@@ -1,4 +1,5 @@
 import {
+  AGE_TIERS,
   AgeTier,
   AiDoctrineId,
   AiPersonality,
@@ -92,9 +93,15 @@ function dominantInList(bases: CoreBase[]): CoreBase {
   return best;
 }
 
+export function getModulatorFactor(age: AgeTier): number {
+  if (age === 1) return 0;
+  if (age === 2) return 0.5;
+  return 1.0;
+}
+
 export function getLatentFactor(age: AgeTier): number {
-  if (age === 1 || age === 2) return 0;
-  if (age === 3) return 0.5;
+  if (age <= 3) return 0;
+  if (age === 4) return 0.5;
   return 1.0;
 }
 
@@ -181,21 +188,27 @@ export function parseGenomeCore(dnaInput: CIV48String): ParsedGenomeCore {
     });
   });
 
-  // Age-specific raw base weights: Pos0=Age1 (w=3), Pos1=Age2 (w=2), Pos2=Latent Age3(50%->2)/Age4(100%->4)
+  // Age-specific raw base weights:
+  // T1 Steentijd: Pos0 100% (w=3)
+  // T2 Bronstijd: Pos1 50% (w=1)
+  // T3 Middeleeuwen/Gildetijd: Pos1 100% (w=2)
+  // T4 Industrieel: Pos2 50% (w=2)
+  // T5 Modern/Biogenetisch: Pos2 100% (w=4)
   const ageRawWeights = {} as Record<AgeTier, BaseVectorMap>;
   const ageAwakenedLatent = {} as Record<AgeTier, CoreBase[]>;
 
-  ([1, 2, 3, 4] as AgeTier[]).forEach((age) => {
+  AGE_TIERS.forEach((age) => {
     const vec = createZeroVector();
     const latentList: CoreBase[] = [];
+    const modulatorFactor = getModulatorFactor(age);
     const latentFactor = getLatentFactor(age);
 
     chromosomes.forEach((codons) => {
       codons.forEach((codon) => {
         const mult = codon.hasOverdrive ? 2 : 1;
         vec[codon.resolved[0]] += 3 * mult;
-        if (age >= 2) {
-          vec[codon.resolved[1]] += 2 * mult;
+        if (modulatorFactor > 0) {
+          vec[codon.resolved[1]] += 2 * modulatorFactor * mult;
         }
         if (latentFactor > 0) {
           vec[codon.resolved[2]] += 4 * latentFactor * mult;
@@ -208,9 +221,9 @@ export function parseGenomeCore(dnaInput: CIV48String): ParsedGenomeCore {
     ageAwakenedLatent[age] = latentList;
   });
 
-  // Sort global bases by total weight in Age IV for dominant/secondary identity
+  // Sort global bases by total weight in Age V (Modern) for dominant/secondary identity
   const sortedGlobal = [...CORE_BASES].sort(
-    (a, b) => ageRawWeights[4][b] - ageRawWeights[4][a]
+    (a, b) => ageRawWeights[5][b] - ageRawWeights[5][a]
   );
   const dominantBase = sortedGlobal[0];
   const secondaryBase = sortedGlobal[1];

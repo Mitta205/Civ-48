@@ -1,6 +1,8 @@
 import { useMemo } from 'react';
 import { ArrowLeft, ArrowUpCircle, Crosshair, Dna, Hammer, Lock, X } from 'lucide-react';
 import {
+  AGE_LABELS,
+  AGE_ROMAN,
   AgeTier,
   BuildingClass,
   MatchParticipant,
@@ -31,13 +33,6 @@ const BUILDING_HOTKEYS: Record<BuildingClass, string> = {
   tower: '3',
   nexus: '4',
   fort: '5',
-};
-
-const AGE_ROMAN: Record<AgeTier, string> = {
-  1: 'I',
-  2: 'II',
-  3: 'III',
-  4: 'IV',
 };
 
 function formatClock(totalSeconds: number): string {
@@ -141,21 +136,21 @@ export function CommandHud({
 
   return (
     <>
-      {/* Top Tactical Resource & Relic Bronze Command Bar */}
-      <header className="pointer-events-none rts-topbar absolute top-0 left-0 right-0 z-20 flex h-12 items-center justify-between gap-4 px-4">
-        {/* Zone 1: Heraldic Crest, Faction Name & Current Age */}
+      {/* Top Tactical Resource & Command Bar (Fixed Overlay Above Canvas) */}
+      <header className="pointer-events-none rts-topbar fixed top-0 left-0 right-0 z-20 flex h-12 items-center justify-between gap-4 px-4">
+        {/* Zone 1: Heraldic Crest, Faction Name & Current Era */}
         <div className="pointer-events-auto flex items-center gap-2.5 min-w-0 shrink-0">
           <HeraldicCrest
             profile={playerParticipant.profile}
             teamColor={playerParticipant.teamColor}
             size={28}
           />
-          <span className="font-display text-sm font-bold tracking-wide text-[#F0EADC] truncate max-w-44">
+          <span className="font-display text-sm font-bold tracking-wide text-[#F3F4F6] truncate max-w-44">
             {hud?.playerFactionName ?? playerParticipant.profile.factionName}
           </span>
-          <span className="text-[#5C4724]" aria-hidden="true">·</span>
-          <span className="font-mono text-xs font-semibold text-[#E8C074] whitespace-nowrap">
-            Tijdperk {AGE_ROMAN[age]}
+          <span className="text-[#475569]" aria-hidden="true">·</span>
+          <span className="font-mono text-xs font-semibold text-[#E5B869] whitespace-nowrap">
+            Tijdperk {AGE_ROMAN[age]} · {AGE_LABELS[age]}
           </span>
         </div>
 
@@ -324,12 +319,12 @@ export function CommandHud({
         </div>
       )}
 
-      {/* Relic Bronze & Obsidian Bottom Command Dock */}
+      {/* Bottom Command Dock (Fixed Overlay Above Battlefield Canvas) */}
       <section
         aria-label="Commando-interface"
-        className="pointer-events-auto rts-panel-elevated absolute bottom-3 left-3 right-52 z-20 max-w-4xl shadow-2xl"
+        className="pointer-events-auto rts-panel-elevated fixed bottom-3 left-3 right-52 z-20 max-w-4xl shadow-2xl"
       >
-        <div className="grid grid-cols-1 md:grid-cols-12 divide-y md:divide-y-0 md:divide-x divide-[#5C4724]/50">
+        <div className="grid grid-cols-1 md:grid-cols-12 divide-y md:divide-y-0 md:divide-x divide-[#E5B869]/25">
           {/* Column 1: Large 2.5D Portrait & Selection / Production Queue Inspector */}
           <div className="md:col-span-4 p-3 min-h-[136px] flex flex-col justify-between gap-2">
             {singleUnit && (
@@ -664,30 +659,30 @@ export function CommandHud({
             )}
           </div>
 
-          {/* Column 3: Tijdperk I -> IV Evolution Upgrade */}
+          {/* Column 3: Tijdperk I -> V Evolution Upgrade */}
           <div className="md:col-span-3 p-3 flex flex-col justify-between gap-2">
             <div className="flex items-center justify-between gap-1">
-              <span className="font-display text-xs font-bold text-[#E6DEC8] whitespace-nowrap">
+              <span className="font-display text-xs font-bold text-[#F3F4F6] whitespace-nowrap">
                 Tijdperk-Evolutie
               </span>
-              <span className="text-[11px] font-mono text-[#E8C074] whitespace-nowrap">
-                {AGE_ROMAN[age]} / IV
+              <span className="text-[11px] font-mono text-[#E5B869] whitespace-nowrap">
+                {AGE_ROMAN[age]} / V
               </span>
             </div>
 
             {hud?.ageUpgrade ? (
               <div className="space-y-2">
                 <div className="flex items-center justify-between text-[11px]">
-                  <span className="text-[#F5D692] font-semibold">
-                    Naar Tijdperk {AGE_ROMAN[hud.ageUpgrade.targetAge]}
+                  <span className="text-[#E5B869] font-semibold">
+                    Naar {AGE_LABELS[hud.ageUpgrade.targetAge]}
                   </span>
-                  <span className="font-mono tabular-nums text-[#D5CBB8]">
+                  <span className="font-mono tabular-nums text-[#F3F4F6]">
                     {Math.round(hud.ageUpgrade.progress * 100)}% ({hud.ageUpgrade.remainingSeconds}s)
                   </span>
                 </div>
-                <div className="h-2 w-full overflow-hidden bg-[#07090C] border border-[#5C4724]/60">
+                <div className="h-2 w-full overflow-hidden bg-[#070A10] border border-[#E5B869]/40">
                   <div
-                    className="h-full bg-[#D9AE5F]"
+                    className="h-full bg-[#E5B869]"
                     style={{ width: `${Math.round(hud.ageUpgrade.progress * 100)}%` }}
                   />
                 </div>
@@ -701,7 +696,7 @@ export function CommandHud({
               </div>
             ) : nextAgeInfo ? (
               <div className="space-y-1.5">
-                <p className="text-[11px] text-[#A89E8B] leading-snug line-clamp-2">
+                <p className="text-[11px] text-[#B8C0CC] leading-snug line-clamp-2">
                   {nextAgeInfo.unlockSummary}
                 </p>
                 <ResourceCostInline cost={nextAgeInfo.cost} resources={resources} />
@@ -714,13 +709,13 @@ export function CommandHud({
                   }`}
                 >
                   <ArrowUpCircle className="h-3.5 w-3.5 shrink-0" />
-                  Naar Tijdperk {AGE_ROMAN[nextAgeInfo.targetAge]}
+                  Naar {AGE_LABELS[nextAgeInfo.targetAge]} ({AGE_ROMAN[nextAgeInfo.targetAge]})
                 </button>
               </div>
             ) : (
               <div className="space-y-1">
-                <div className="font-display text-xs font-bold text-[#F5D692]">
-                  Maximale Evolutie
+                <div className="font-display text-xs font-bold text-[#E5B869]">
+                  Modern · Maximale Evolutie
                 </div>
                 <p className="text-[11px] text-[#A89E8B] leading-snug">
                   Alle Pos0, Pos1 en latente Pos2-genen zijn volledig ontwaakt.
