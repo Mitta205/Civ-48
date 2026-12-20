@@ -35,6 +35,8 @@ import {
 } from '../dna/techTreeGenerator';
 import { GameLoopController, startGameLoop } from '../engine/gameLoop';
 import { SpotTradeResult, TradableGoodKey, executeSpotTrade } from '../engine/marketSim';
+import { exportSave } from '../engine/saveGame';
+import { AUTOSAVE_INTERVAL_MS, writeSave, type SaveSlot } from '../engine/saveStorage';
 import {
   AutoTradeGoodRule,
   DiplomaticActionResult,
@@ -60,8 +62,12 @@ import { TechTreeModal } from './TechTreeModal';
 
 interface GameViewportProps {
   participants: MatchParticipant[];
+  initialWorld?: GameWorldState;
   onExitBattle: () => void;
   onUseDnaForNextMatch: (dna: string) => void;
+  onLoadBattle: (slot: SaveSlot) => void;
+  saveNotice: string;
+  onSaveNotice: (notice: string) => void;
 }
 
 const HOTKEY_TO_BUILDING: Record<string, BuildingClass> = {
@@ -76,8 +82,12 @@ const HOTKEY_TO_BUILDING: Record<string, BuildingClass> = {
 
 export function GameViewport({
   participants,
+  initialWorld,
   onExitBattle,
   onUseDnaForNextMatch,
+  onLoadBattle,
+  saveNotice,
+  onSaveNotice,
 }: GameViewportProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const minimapRef = useRef<HTMLCanvasElement | null>(null);
@@ -206,12 +216,19 @@ export function GameViewport({
     const canvas = canvasRef.current;
     if (!canvas) return;
 
-    const world = createWorldState(participants);
+    const world = (matchKey === 0 ? initialWorld : undefined) ?? createWorldState(participants);
     stateRef.current = world;
     lastNonZeroSpeedRef.current = world.gameSpeed || 1;
     setGameSpeedState(world.gameSpeed);
     const controller = startGameLoop(canvas, minimapRef.current, world, setHud);
     loopRef.current = controller;
+    const autosaveTimer = window.setInterval(() => {
+      try {
+        writeSave(window.localStorage, 'auto', exportSave(world));
+      } catch {
+        onSaveNotice('Automatisch opslaan is mislukt.');
+      }
+    }, AUTOSAVE_INTERVAL_MS);
 
     // Input interaction state kept in closure (zero React re-renders during drag/pan)
     let middlePan = false;
@@ -502,6 +519,7 @@ export function GameViewport({
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
+      window.clearInterval(autosaveTimer);
       controller.destroy();
       loopRef.current = null;
       stateRef.current = null;
@@ -509,6 +527,8 @@ export function GameViewport({
     };
   }, [
     participants,
+    initialWorld,
+    onSaveNotice,
     matchKey,
     updatePlacementMode,
     toggleScanner,
@@ -579,6 +599,17 @@ export function GameViewport({
     setGameSpeedState(1);
     setMatchKey((k) => k + 1);
   }, [updatePlacementMode, closeScanner, closeTechTree, closeEconomy, closeDiplomacy]);
+
+  const handleSaveBattle = () => {
+    const world = stateRef.current;
+    if (!world) return;
+    try {
+      writeSave(window.localStorage, 'manual', exportSave(world));
+      onSaveNotice('Wedstrijd opgeslagen.');
+    } catch (error) {
+      onSaveNotice(error instanceof Error ? error.message : 'Opslaan is mislukt.');
+    }
+  };
 
   const handleTrainUnit = useCallback((buildingId: number, unitClass: UnitClass) => {
     const world = stateRef.current;
@@ -792,6 +823,10 @@ export function GameViewport({
         onCancelAgeUpgrade={handleCancelAgeUpgrade}
         onCenterNexus={() => loopRef.current?.centerOnPlayerNexus()}
         onExitBattle={onExitBattle}
+        onSaveBattle={handleSaveBattle}
+        onLoadManualSave={() => onLoadBattle('manual')}
+        onLoadAutoSave={() => onLoadBattle('auto')}
+        saveNotice={saveNotice}
       />
 
       {/* DNA-Diplomatiek & Semi-Automatische Handelsroutes Modal */}

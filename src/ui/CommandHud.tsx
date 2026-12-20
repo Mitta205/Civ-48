@@ -196,6 +196,10 @@ export interface CommandHudProps {
   onCancelAgeUpgrade: () => void;
   onCenterNexus: () => void;
   onExitBattle: () => void;
+  onSaveBattle: () => void;
+  onLoadManualSave: () => void;
+  onLoadAutoSave: () => void;
+  saveNotice: string;
 }
 
 export function CommandHud({
@@ -224,6 +228,10 @@ export function CommandHud({
   onCancelAgeUpgrade,
   onCenterNexus,
   onExitBattle,
+  onSaveBattle,
+  onLoadManualSave,
+  onLoadAutoSave,
+  saveNotice,
 }: CommandHudProps) {
   const [activeCategory, setActiveCategory] = useState<BuildingCategory>('citizens');
   const [forceBuildMode, setForceBuildMode] = useState(false);
@@ -633,6 +641,18 @@ export function CommandHud({
                   {popAtCap ? ' (Vol)' : ''}
                 </span>
               </span>
+            </div>
+            <div className="flex items-center gap-2 font-sans">
+              {saveNotice && <span role="status" className="text-[11px] text-[#E5B869]">{saveNotice}</span>}
+              <button type="button" onClick={onSaveBattle} className="rts-btn px-2 py-0.5 whitespace-nowrap">
+                Wedstrijd opslaan
+              </button>
+              <button type="button" onClick={onLoadManualSave} className="rts-btn px-2 py-0.5 whitespace-nowrap">
+                Wedstrijd laden
+              </button>
+              <button type="button" onClick={onLoadAutoSave} className="rts-btn px-2 py-0.5 whitespace-nowrap">
+                Automatische save laden
+              </button>
             </div>
           </div>
         )}

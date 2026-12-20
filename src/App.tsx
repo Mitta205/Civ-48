@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Check, Copy, Dices, Eye, Map, RefreshCw, Swords } from 'lucide-react';
 import {
   AGE_GENE_STATUS,
@@ -10,6 +10,8 @@ import {
 } from './dna/genomeTypes';
 import { generateUnpredictableDNA, validateCIV48 } from './dna/entropy';
 import { buildFactionProfile } from './dna/balancer';
+import type { GameWorldState } from './engine/gameState';
+import { readSave, type SaveSlot } from './engine/saveStorage';
 import {
   BaseDioramaCanvas,
   ChromosomeMatrix,
@@ -51,7 +53,9 @@ export default function App() {
   const [dnaDraft, setDnaDraft] = useState<string>(() => participants[0].dna);
   const [dnaError, setDnaError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  const [inBattle, setInBattle] = useState(false);
+  const [battleId, setBattleId] = useState<number | null>(null);
+  const loadedWorld = useRef<GameWorldState | null>(null);
+  const [saveNotice, setSaveNotice] = useState('');
 
   const activeRoster = useMemo(
     () => participants.slice(0, 1 + npcCount),
@@ -126,6 +130,29 @@ export default function App() {
     }
   };
 
+  const exitBattle = () => {
+    setBattleId(null);
+    loadedWorld.current = null;
+    setSaveNotice('');
+  };
+
+  const loadBattle = (slot: SaveSlot) => {
+    try {
+      const world = readSave(window.localStorage, slot);
+      if (!world) {
+        setSaveNotice(slot === 'manual'
+          ? 'Er is nog geen handmatig opgeslagen wedstrijd.'
+          : 'Er is nog geen automatische save.');
+        return;
+      }
+      loadedWorld.current = world;
+      setBattleId((previous) => (previous ?? 0) + 1);
+      setSaveNotice('Wedstrijd geladen.');
+    } catch (error) {
+      setSaveNotice(error instanceof Error ? error.message : 'Laden is mislukt.');
+    }
+  };
+
   const handleUseDnaForNextMatch = (dna: string) => {
     const res = validateCIV48(dna);
     if (res.valid) {
@@ -137,15 +164,21 @@ export default function App() {
       setDnaDraft(res.normalized);
       setDnaError(null);
     }
-    setInBattle(false);
+    exitBattle();
   };
 
-  if (inBattle) {
+  if (battleId !== null) {
+    const initialWorld = loadedWorld.current ?? undefined;
     return (
       <GameViewport
-        participants={activeRoster}
-        onExitBattle={() => setInBattle(false)}
+        key={battleId}
+        participants={initialWorld?.factions ?? activeRoster}
+        initialWorld={initialWorld}
+        onExitBattle={exitBattle}
         onUseDnaForNextMatch={handleUseDnaForNextMatch}
+        onLoadBattle={loadBattle}
+        saveNotice={saveNotice}
+        onSaveNotice={setSaveNotice}
       />
     );
   }
@@ -180,10 +213,20 @@ export default function App() {
           </span>
         </div>
 
-        <div className="shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
+          {saveNotice && <span role="status" className="text-xs text-[#E5B869]">{saveNotice}</span>}
+          <button type="button" onClick={() => loadBattle('manual')} className="rts-btn px-3 py-2 text-xs">
+            Wedstrijd laden
+          </button>
+          <button type="button" onClick={() => loadBattle('auto')} className="rts-btn px-3 py-2 text-xs">
+            Automatische save laden
+          </button>
           <button
             type="button"
-            onClick={() => setInBattle(true)}
+            onClick={() => {
+              setSaveNotice('');
+              setBattleId(0);
+            }}
             className="rts-btn-primary inline-flex items-center gap-2 px-5 py-2 text-xs font-display tracking-wider uppercase whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Swords className="w-4 h-4" />

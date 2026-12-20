@@ -55,6 +55,26 @@ interface AiFactionMemory {
 
 const aiMemoryMap = new WeakMap<GameWorldState, Map<string, AiFactionMemory>>();
 
+export type SavedAiMemory = Omit<AiFactionMemory, 'archetype'>;
+
+export function snapshotAiMemory(state: GameWorldState): Record<string, SavedAiMemory> {
+  const memories = aiMemoryMap.get(state);
+  return Object.fromEntries(Array.from(memories ?? [], ([id, { archetype, ...memory }]) => [id, memory]));
+}
+
+export function restoreAiMemory(state: GameWorldState, memories: Record<string, SavedAiMemory>): void {
+  const restored = new Map<string, AiFactionMemory>();
+  for (const faction of state.factions) {
+    if (Object.hasOwn(memories, faction.id)) {
+      restored.set(faction.id, {
+        ...memories[faction.id],
+        archetype: classifyFactionArchetype(faction.profile),
+      });
+    }
+  }
+  aiMemoryMap.set(state, restored);
+}
+
 const NPC_TARGET_RESERVE: Record<TradableGoodKey, number> = {
   food: 165,
   timber: 165,
