@@ -16,24 +16,20 @@ import {
   drawRichResourceShadow,
   drawWaterShimmers,
 } from '../render/terrainBaker';
-import { stepNpcUtilityAi } from '../ai/utilityAi';
 import { ResourceKind, ResourceNode, TILE_SIZE } from './mapGen';
-import { stepUnitMovement } from './pathfinding';
 import {
   AURA_RADIUS_TILES,
   evaluateBuildingPlacement,
-  stepEconomyAndBuild,
 } from './economyAndBuild';
-import { isEnemyUnitVisibleToPlayer, stepCombatAndGenetics } from './combat';
-import { TradeCaravanEntity, stepDiplomacyAndTrade } from './diplomacyAndTrade';
+import { isEnemyUnitVisibleToPlayer } from './combat';
+import { TradeCaravanEntity } from './diplomacyAndTrade';
 import {
   FogState,
   GameWorldState,
   HudSnapshot,
-  checkMatchOutcome,
   createHudSnapshot,
-  updateFogOfWar,
 } from './gameState';
+import { SIMULATION_STEP_SECONDS, stepSimulation } from './simulation';
 
 export interface CameraState {
   x: number;
@@ -70,10 +66,11 @@ export interface GameLoopController {
   forceHudSync: () => void;
 }
 
-const FIXED_DT = 0.05; // 20 TPS
 const MIN_ZOOM = 0.45;
 const MAX_ZOOM = 1.85;
 const PAN_SPEED_PX = 620;
+const MAX_FRAME_MS = 150;
+const SIMULATION_STEP_MS = SIMULATION_STEP_SECONDS * 1000;
 const OBLIQUE_Y = 0.6;
 const UNIT_CELL_SIZE = 96;
 const BUILDING_SPRITE_SIZE = 112;
@@ -782,6 +779,40 @@ function buildLightningPoints(
   return pts;
 }
 
+export function createSimulationClock(startTime: number, advanceWorld: (dt: number) => void) {
+  let lastFrameTime = startTime;
+  let speedChangedAt = startTime;
+  let accumulatorMs = 0;
+
+  return {
+    advanceFrame(now: number, speed: GameSpeed): number {
+      const frameMs = Math.min(MAX_FRAME_MS, Math.max(0, now - lastFrameTime));
+      lastFrameTime = Math.max(lastFrameTime, now);
+
+      if (speed === 0) {
+        accumulatorMs = 0;
+      } else {
+        // A speed change may occur between frames, including after a long pause.
+        const runningMs = Math.min(frameMs, Math.max(0, now - speedChangedAt));
+        accumulatorMs += runningMs * speed;
+        // Allow sub-nanosecond rounding error in fractional frame timestamps.
+        const ticks = Math.floor((accumulatorMs + 1e-9) / SIMULATION_STEP_MS);
+        accumulatorMs = Math.max(0, accumulatorMs - ticks * SIMULATION_STEP_MS);
+        for (let tick = 0; tick < ticks; tick++) {
+          advanceWorld(SIMULATION_STEP_SECONDS);
+        }
+      }
+
+      // Camera and rendering keep receiving wall-clock time at every speed.
+      return frameMs / 1000;
+    },
+    reset(now: number): void {
+      speedChangedAt = now;
+      accumulatorMs = 0;
+    },
+  };
+}
+
 export function startGameLoop(
   canvas: HTMLCanvasElement,
   minimapCanvas: HTMLCanvasElement | null,
@@ -1068,24 +1099,7 @@ export function startGameLoop(
     camera.y = Math.max(halfH, Math.min(state.map.pixelHeight - halfH, camera.y));
   };
 
-  const stepSimulation = (dt: number) => {
-    if (state.matchResult !== null) return;
-
-    state.tick++;
-    state.elapsedSeconds += dt;
-    state.unitHash.rebuild(state.units);
-
-    for (let i = 0; i < state.units.length; i++) {
-      const u = state.units[i];
-      if (u.hp <= 0) continue;
-      stepUnitMovement(u, state.unitHash, state.buildings, state.map, dt);
-    }
-
-    stepNpcUtilityAi(state);
-    stepEconomyAndBuild(state, dt);
-    stepCombatAndGenetics(state, dt);
-    stepDiplomacyAndTrade(state, dt);
-
+  const updateTickVisuals = (dt: number) => {
     // Sync DNA terraforming around completed buildings, detect active construction & destroyed rubble
     activelyBuildingIds.clear();
     const aliveIds = new Set<number>();
@@ -1167,29 +1181,15 @@ export function startGameLoop(
         if (!activeFxIds.has(id)) stampedEffectIds.delete(id);
       }
     }
+  };
 
-    // Update ground move order markers & minimap alerts
-    for (let i = state.orderMarkers.length - 1; i >= 0; i--) {
-      state.orderMarkers[i].age += dt;
-      if (state.orderMarkers[i].age >= state.orderMarkers[i].duration) {
-        state.orderMarkers.splice(i, 1);
-      }
-    }
-    for (let i = state.minimapAlerts.length - 1; i >= 0; i--) {
-      state.minimapAlerts[i].age += dt;
-      if (state.minimapAlerts[i].age >= state.minimapAlerts[i].duration) {
-        state.minimapAlerts.splice(i, 1);
-      }
-    }
-
-    if (checkMatchOutcome(state)) {
+  const advanceWorld = (dt: number) => {
+    if (state.matchResult !== null) return;
+    const matchEnded = stepSimulation(state, dt);
+    updateTickVisuals(dt);
+    if (matchEnded) {
       syncFogTexture(1);
       onHudSnapshot(createHudSnapshot(state, camera.zoom));
-      return;
-    }
-
-    if (state.tick % 2 === 0) {
-      updateFogOfWar(state);
     }
   };
 
@@ -2437,33 +2437,14 @@ export function startGameLoop(
   };
 
   let rafId = 0;
-  let lastTime = performance.now();
-  let accumulator = 0;
+  const clock = createSimulationClock(performance.now(), advanceWorld);
   let lastHudSync = 0;
   let frameCount = 0;
   let destroyed = false;
 
   const loop = (now: number) => {
     if (destroyed) return;
-    const rawDt = Math.min(0.15, Math.max(0, (now - lastTime) / 1000));
-    lastTime = now;
-
-    // Speed controls: Pause (0x) keeps camera/roads/building placement 100% live while freezing simulation ticks
-    if (state.gameSpeed > 0) {
-      accumulator += rawDt * state.gameSpeed;
-      let steps = 0;
-      while (accumulator >= FIXED_DT && steps < 12) {
-        stepSimulation(FIXED_DT);
-        accumulator -= FIXED_DT;
-        steps++;
-      }
-      if (steps >= 12) {
-        accumulator = 0;
-      }
-    } else {
-      accumulator = 0;
-    }
-
+    const rawDt = clock.advanceFrame(now, state.gameSpeed);
     renderFrame(rawDt, frameCount++);
 
     if (now - lastHudSync >= 180) {
@@ -2530,7 +2511,7 @@ export function startGameLoop(
     },
     setGameSpeed: (speed: GameSpeed) => {
       state.gameSpeed = speed;
-      accumulator = 0;
+      clock.reset(performance.now());
       onHudSnapshot(createHudSnapshot(state, camera.zoom));
     },
     forceHudSync: () => {

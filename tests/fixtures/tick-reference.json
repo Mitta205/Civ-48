@@ -1,0 +1,79 @@
+[
+  {
+    "tick": 1,
+    "elapsedSeconds": 0.05,
+    "outcome": [
+      null,
+      null,
+      null
+    ],
+    "alerts": [
+      [
+        {
+          "id": 1,
+          "x": 1200,
+          "y": 2928,
+          "age": 0.05,
+          "duration": 0.65,
+          "kind": "move"
+        }
+      ],
+      []
+    ],
+    "economy": "417fbac62e1de009e1422f6ac5d39e2b895ecf30d5003f6514085768c31eb873",
+    "units": "ac9c138f25639402e2968f18eaa0b024430102e717eff85c49e7c020f9272d81",
+    "buildings": "b06baa69edd1876cccfaa35bf932e37386c3d818de419365847228cbc29a2cc8",
+    "vision": "e8a7a625255cf4a607572b1dc13795da5fb597f1a9101711aa3267511ceb96ee"
+  },
+  {
+    "tick": 25,
+    "elapsedSeconds": 1.2500000000000004,
+    "outcome": [
+      null,
+      null,
+      null
+    ],
+    "alerts": [
+      [],
+      []
+    ],
+    "economy": "6968372230a74708876de1510021b9909e244c5fcc67f4038c4e0d579cb5198e",
+    "units": "25991e3866f1c0e5fc2d40312e36c006f2b21b63c3a8c146a35d5f340f5d97c0",
+    "buildings": "de268a00c2a34cbf79e542b7c9963cc2ab29d5861c81573e392c362916b6e429",
+    "vision": "b3a67a819b67e2599b2b1b0d02fc830f26b7452451683f99adc60934213c47c0"
+  },
+  {
+    "tick": 100,
+    "elapsedSeconds": 4.99999999999999,
+    "outcome": [
+      null,
+      null,
+      null
+    ],
+    "alerts": [
+      [],
+      []
+    ],
+    "economy": "8c98d173e1324c0682b88b4db9911c06e82191e8f528eea9760fb7bf6192ece8",
+    "units": "e1fc35d10c869f692c47a76c446c6f9c5175f99157df8367c7a3cb0e96d4fda8",
+    "buildings": "33b0630f0e7abd3becd5555e387a95389b29f29f61b30b3c08f103fd2d61e88b",
+    "vision": "6ce7a7672637b4b95139b4f0fd2a129bd56567ba1d8fa06b79c502295d71987d"
+  },
+  {
+    "tick": 600,
+    "elapsedSeconds": 30.00000000000029,
+    "outcome": [
+      null,
+      null,
+      null
+    ],
+    "alerts": [
+      [],
+      []
+    ],
+    "economy": "06c71719edbb09719c25d7e3d6a7ff4c19e463fe108a6acd54d546a24061b489",
+    "units": "bfb4e02e45b8ae2df8fbd02b4e7678974e7108158bec2b9d05fd1605e89ae7f8",
+    "buildings": "52ed009460330d1bf2557e56c8db0b0070b6cf598958be17b157c71eaadc759c",
+    "vision": "6ce7a7672637b4b95139b4f0fd2a129bd56567ba1d8fa06b79c502295d71987d"
+  }
+]

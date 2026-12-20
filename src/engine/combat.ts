@@ -17,6 +17,7 @@ import {
   getFogAtWorld,
 } from './gameState';
 import { areFactionsAtWar, triggerDiplomaticAttackIncident } from './diplomacyAndTrade';
+import { nextSeededRandom } from './seededRandom';
 
 const CHROM_CODON_LABELS: Record<1 | 2 | 3 | 4, string> = {
   1: 'Morfologie-Codon',
@@ -650,9 +651,11 @@ function applyDamageToBuilding(
   if (lootRes && attackerRuntime) {
     attackerRuntime.resources.ore += lootRes.value;
     if (attackerFactionId === state.playerFactionId) {
+      // The text offset depends on its effect ID and costs no gameplay roll.
+      const offset = (nextSeededRandom({ randomState: state.nextEffectId }) - 0.5) * 20;
       pushEffect(state, {
         kind: 'floatText',
-        x: target.x + (Math.random() - 0.5) * 20,
+        x: target.x + offset,
         y: target.y - target.radius - 6,
         color: '#FBBF24',
         text: `+${lootRes.value} E`,
@@ -792,7 +795,7 @@ function executeUnitAttack(
   }
 
   // Critical strike from X + Anomaly (?)
-  const isCrit = Math.random() < bp.critChance;
+  const isCrit = nextSeededRandom(state) < bp.critChance;
   if (isCrit) {
     damage *= 1.65;
   }

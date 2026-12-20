@@ -1,3 +1,5 @@
+import { hashSeed, nextSeededRandom } from './seededRandom';
+
 export const TILE_SIZE = 32;
 export const DEFAULT_MAP_SIZE = 120;
 
@@ -44,25 +46,6 @@ export interface GameMap {
   variant: Uint8Array; // deterministic visual variation 0..255
   resources: ResourceNode[];
   spawns: SpawnPoint[];
-}
-
-function createRng(seed: number): () => number {
-  let s = seed >>> 0;
-  return () => {
-    s = (s + 0x6d2b79f5) | 0;
-    let t = Math.imul(s ^ (s >>> 15), 1 | s);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-function hashSeed(input: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < input.length; i++) {
-    h ^= input.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
 }
 
 function valueNoise2D(x: number, y: number, seed: number): number {
@@ -176,10 +159,10 @@ export function generateMap(
   width = DEFAULT_MAP_SIZE,
   height = DEFAULT_MAP_SIZE
 ): GameMap {
-  const seed = seedString
+  const seed = seedString !== undefined
     ? hashSeed(seedString)
     : (crypto.getRandomValues(new Uint32Array(1))[0] >>> 0);
-  const rng = createRng(seed);
+  const random = { randomState: seed };
 
   const tiles = new Uint8Array(width * height);
   const blocked = new Uint8Array(width * height);
@@ -192,7 +175,7 @@ export function generateMap(
   for (let ty = 0; ty < height; ty++) {
     for (let tx = 0; tx < width; tx++) {
       const idx = ty * width + tx;
-      variant[idx] = Math.floor(rng() * 256);
+      variant[idx] = Math.floor(nextSeededRandom(random) * 256);
 
       // Map edge rocky border (1 tile thick)
       if (tx === 0 || ty === 0 || tx === width - 1 || ty === height - 1) {
@@ -273,8 +256,8 @@ export function generateMap(
   ) => {
     let placed = 0;
     for (let attempt = 0; attempt < count * 10 && placed < count; attempt++) {
-      const a = rng() * Math.PI * 2;
-      const r = Math.sqrt(rng()) * spread;
+      const a = nextSeededRandom(random) * Math.PI * 2;
+      const r = Math.sqrt(nextSeededRandom(random)) * spread;
       const tx = Math.max(2, Math.min(width - 3, Math.round(cx + Math.cos(a) * r)));
       const ty = Math.max(2, Math.min(height - 3, Math.round(cy + Math.sin(a) * r)));
       const idx = ty * width + tx;

@@ -3,12 +3,10 @@ import assert from 'node:assert/strict';
 import { validateCIV48 } from '../src/dna/entropy.ts';
 import { buildFactionProfile } from '../src/dna/balancer.ts';
 import { generateMap } from '../src/engine/mapGen.ts';
-import { createWorldState, checkMatchOutcome, updateFogOfWar, createHudSnapshot } from '../src/engine/gameState.ts';
-import { stepNpcUtilityAi } from '../src/ai/utilityAi.ts';
-import { stepUnitMovement } from '../src/engine/pathfinding.ts';
-import { stepEconomyAndBuild, enqueueUnitProduction, cancelUnitProduction } from '../src/engine/economyAndBuild.ts';
-import { stepCombatAndGenetics } from '../src/engine/combat.ts';
-import { stepDiplomacyAndTrade, getRelation } from '../src/engine/diplomacyAndTrade.ts';
+import { createWorldState, checkMatchOutcome, createHudSnapshot } from '../src/engine/gameState.ts';
+import { enqueueUnitProduction, cancelUnitProduction } from '../src/engine/economyAndBuild.ts';
+import { getRelation } from '../src/engine/diplomacyAndTrade.ts';
+import { SIMULATION_STEP_SECONDS, stepSimulation } from '../src/engine/simulation.ts';
 
 const genes = ['FVA.KSX.ONF.VKA', 'SSO.ANX.FKV.OOA', 'KFX.VAS.NNO.XSF', 'AAA.KKV.SOX.NFV'];
 function world(n = 2) {
@@ -85,18 +83,10 @@ for (const route of ['wonder','economic','diplomatic','military','defeat']) test
   assert.equal(checkMatchOutcome(w), false);
 });
 
-// Tijdelijke integratiecheck. Vervang deze volgorde in fase 2 door de echte simulatietick.
 test('Vier facties, 600 ticks met AI, economie, gevechten, diplomatie en HUD', () => {
-  const w = world(4), dt = 0.05;
+  const w = world(4);
   for (let i=1; i<=600; i++) {
-    w.tick++; w.elapsedSeconds += dt; w.unitHash.rebuild(w.units);
-    for (const u of w.units) if (u.hp > 0) stepUnitMovement(u, w.unitHash, w.buildings, w.map, dt);
-    stepNpcUtilityAi(w);
-    stepEconomyAndBuild(w, dt);
-    stepCombatAndGenetics(w, dt);
-    stepDiplomacyAndTrade(w, dt);
-    assert.equal(checkMatchOutcome(w), false);
-    if (i%2 === 0) updateFogOfWar(w);
+    assert.equal(stepSimulation(w, SIMULATION_STEP_SECONDS), false);
     if (i%10 === 0) createHudSnapshot(w, 1);
     for (const u of w.units) assert.ok([u.x,u.y,u.hp].every(Number.isFinite));
     for (const f of Object.values(w.factionRuntime)) assert.ok(Object.values(f.resources).every(Number.isFinite));

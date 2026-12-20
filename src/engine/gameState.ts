@@ -24,6 +24,7 @@ import {
   tileToWorldCenter,
   worldToTile,
 } from './mapGen';
+import { hashSeed } from './seededRandom';
 import { SpatialHash } from './spatialHash';
 import { MovableUnit, computeFormationTargets, findPathAStar } from './pathfinding';
 import {
@@ -279,6 +280,8 @@ export interface MinimapAlert {
 }
 
 export interface GameWorldState extends WorldState {
+  seed: string;
+  randomState: number;
   playerFactionId: string;
   map: GameMap;
   units: UnitEntity[];
@@ -449,8 +452,10 @@ export function computeCarryCapacity(carryCapacityBonus: number): number {
   return Math.max(6, Math.round(10 + carryCapacityBonus));
 }
 
-export function createWorldState(participants: MatchParticipant[]): GameWorldState {
-  const seed = participants.map((p) => p.dna).join('|') + '|' + Date.now();
+export function createWorldState(
+  participants: MatchParticipant[],
+  seed = participants.map((p) => p.dna).join('|') + '|' + Date.now()
+): GameWorldState {
   const map = generateMap(participants.length, seed);
   const player = participants.find((p) => p.isPlayer) ?? participants[0];
 
@@ -674,6 +679,8 @@ export function createWorldState(participants: MatchParticipant[]): GameWorldSta
   unitHash.rebuild(units);
 
   const state: GameWorldState = {
+    seed,
+    randomState: hashSeed(`combat:${seed}`),
     tick: 0,
     elapsedSeconds: 0,
     mapWidth: map.width,

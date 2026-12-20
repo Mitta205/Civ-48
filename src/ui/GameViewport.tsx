@@ -101,10 +101,10 @@ export function GameViewport({
   const diplomacyOpenRef = useRef<boolean>(false);
   const minimapDraggingRef = useRef<boolean>(false);
   const lastMouseWorldRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
-  const lastNonZeroSpeedRef = useRef<GameSpeed>(1);
+  const lastNonZeroSpeedRef = useRef<Exclude<GameSpeed, 0>>(1);
 
   const handleSetGameSpeed = useCallback((speed: GameSpeed) => {
-    if (speed > 0) {
+    if (speed !== 0) {
       lastNonZeroSpeedRef.current = speed;
     }
     setGameSpeedState(speed);
@@ -115,7 +115,7 @@ export function GameViewport({
     const world = stateRef.current;
     if (!world) return;
     if (world.gameSpeed === 0) {
-      handleSetGameSpeed(lastNonZeroSpeedRef.current || 1);
+      handleSetGameSpeed(lastNonZeroSpeedRef.current);
     } else {
       handleSetGameSpeed(0);
     }
@@ -208,6 +208,7 @@ export function GameViewport({
 
     const world = createWorldState(participants);
     stateRef.current = world;
+    lastNonZeroSpeedRef.current = world.gameSpeed || 1;
     setGameSpeedState(world.gameSpeed);
     const controller = startGameLoop(canvas, minimapRef.current, world, setHud);
     loopRef.current = controller;
